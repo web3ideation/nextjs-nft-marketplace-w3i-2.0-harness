@@ -50,8 +50,25 @@
  *   A11a. Folge: eine Karte kann unter ihrem lokalen Namen gefunden oder
  *   einsortiert und mit dem Plattformnamen angezeigt werden.
  * - **Ausfall.** Ein Versuch, 3 s, dann lokale Werte mit `staleWarning: true`.
- * - **Noch nicht auslieferbar.** Drosselung, Ausfall-Merker und die endgültige
- *   Cache-Semantik kommen mit A11b. Bis dahin bleibt das Flag aus.
+ *
+ * Schutz der Überlagerung (Paket A11b, `items-overlay-guard.ts`):
+ *
+ * - **Reihenfolge je Anfrage.** Identitäten bilden → Seitenmengen-Cache
+ *   (Treffer: kein Aufruf) → Ausfall-Merker (gesetzt: kein Aufruf) →
+ *   pausierte Identitäten abziehen → höchstens ein `discoverTokens`-Aufruf →
+ *   Antwort in den Seitenmengen-Cache, `queued`/`failed` der Plattform
+ *   pausieren. Ein gescheiterter Aufruf setzt den Ausfall-Merker (60 s).
+ * - **Cache-Regel der Standardansicht.** Sie hängt **nur** am internen
+ *   Merkmal `platformFailed`, nicht an `staleWarning` oder `dataSource`
+ *   (beide sind kein Fehlermerkmal). Eine einzelne nicht überlagerbare,
+ *   pausierte oder übersprungene Karte wird mit `staleWarning: true`
+ *   gecacht. Bei `platformFailed` gibt es keinen Antwort-Cache und
+ *   `Cache-Control: no-store`. `platformFailed` geht nie in die Antwort.
+ * - **Verzögerung.** Ein pausiertes Token wird bis zu zehn Minuten nicht neu
+ *   angefragt und so lange mit lokalen Werten gezeigt.
+ * - **Ohne Redis** wirken Merker, Pause und Seitenmengen-Cache nur je Prozess.
+ * - **Nicht gelöst:** das `LENIENT`-Limit (Route + IP + User-Agent) ist
+ *   umgehbar; eigener Auftrag.
  */
 
 import { NextRequest } from 'next/server';
@@ -61,12 +78,25 @@ import { apiHandler, apiSuccess } from '@/lib/api';
 import { logger } from '@/lib/logger';
 import { isPlatformConfigured } from '@/lib/nft-data-platform/config';
 import {
+    filterPaused,
+    getPageOverlay,
+    isPlatformMarkedDown,
+    markPaused,
+    markPlatformDown,
+    setPageOverlay,
+    type CachedPageOverlay,
+} from '@/lib/nft-data-platform/items-overlay-guard';
+import {
     applyItemOverlay,
     buildItemKey,
     buildItemOverlayMap,
 } from '@/lib/nft-data-platform/mappers/marketplace-items';
 import { translatePlatformError } from '@/lib/nft-data-platform/view-state';
-import { discoverTokens, type TokenIdentityInput } from '@/lib/nft-data-platform/write';
+import {
+    discoverTokens,
+    isRejectedByWhitelist,
+    type TokenIdentityInput,
+} from '@/lib/nft-data-platform/write';
 import { getChainConfig } from '@/services/blockchain/rpc-config';
 import type { MarketplaceItemsResponse } from '@/types/marketplace/enriched-nft';
 import { devLog } from '@/utils';
@@ -78,7 +108,9 @@ const FILTER_OPTIONS_TTL_SECONDS = Math.ceil(FILTER_OPTIONS_TTL_MS / 1000);
 const FILTER_OPTIONS_CACHE_KEY = 'marketplace:items:filter-options:v1';
 const MARKETPLACE_DEFAULT_RESPONSE_TTL_MS = 15_000;
 const MARKETPLACE_DEFAULT_RESPONSE_TTL_SECONDS = Math.ceil(MARKETPLACE_DEFAULT_RESPONSE_TTL_MS / 1000);
-const MARKETPLACE_DEFAULT_RESPONSE_CACHE_KEY = 'marketplace:items:default-response:v2';
+// v3 (A11b): ab hier kann eine gecachte Standardansicht `staleWarning: true`
+// tragen. Neuer Schlüssel, damit kein Eintrag unter der alten Regel gilt.
+const MARKETPLACE_DEFAULT_RESPONSE_CACHE_KEY = 'marketplace:items:default-response:v3';
 
 interface FilterOptionsCacheEntry {
     categories: string[];
@@ -162,13 +194,42 @@ type PageOverlayResult<T> = {
     items: T[];
     dataSource: 'platform' | 'local-fallback';
     staleWarning: boolean;
+    /**
+     * Internes Merkmal für die Cache-Regel, geht **nicht** in die Antwort.
+     * `true` ausschließlich, wenn der Discover-Aufruf scheiterte oder der
+     * Ausfall-Merker einen Aufruf verhinderte — nie bei einzelnen nicht
+     * überlagerbaren, pausierten oder übersprungenen Karten.
+     */
+    platformFailed: boolean;
 };
+
+/**
+ * Legt eine Seitenmengen-Überlagerung über die Karten.
+ *
+ * @param items - Karten der Seite
+ * @param keyByIndex - Identitätsschlüssel je Karte, `null` für übersprungene
+ * @param overlays - Überlagerung je Identitätsschlüssel
+ * @returns neue Kartenliste
+ */
+function applyPageOverlays<T extends { metadata?: Record<string, unknown> | null; contract?: Record<string, unknown> | null }>(
+    items: T[],
+    keyByIndex: Array<string | null>,
+    overlays: CachedPageOverlay['overlays']
+): T[] {
+    return items.map((item, index) => {
+        const key = keyByIndex[index] ?? null;
+        const overlay = key === null ? undefined : overlays[key];
+        return overlay == null ? item : applyItemOverlay(item, overlay);
+    });
+}
 
 /**
  * Überlagert die Anzeigewerte einer schon gewählten Seite aus der Plattform.
  *
- * Höchstens ein `discoverTokens`-Aufruf. Karten ohne lesbare Identität oder mit
- * abweichender `chainId` werden nicht angefragt und zählen als nicht
+ * Höchstens ein `discoverTokens`-Aufruf, und keiner bei einem Treffer im
+ * Seitenmengen-Cache, bei gesetztem Ausfall-Merker oder wenn alle Identitäten
+ * pausiert sind (Reihenfolge im Dateikopf). Karten ohne lesbare Identität oder
+ * mit abweichender `chainId` werden nicht angefragt und zählen als nicht
  * überlagert. Eine Karte ohne `marketplace.chainId` (Altdokument) gilt als
  * Karte der konfigurierten Chain — beide Schreiber setzen Sepolia hart.
  *
@@ -176,18 +237,23 @@ type PageOverlayResult<T> = {
  * (etwa `PlatformResponseError`). Anders als die Detailseite zeigt die
  * Übersicht viele Karten, und V32 nennt sie als „bleibt nutzbar" — gleiche
  * Abwägung wie A9 in `/api/collections`. Die Protokollstufe kommt trotzdem aus
- * der Übersetzung, ein Formfehler bleibt auf Stufe `error`.
+ * der Übersetzung, ein Formfehler bleibt auf Stufe `error`. Jeder Fehler setzt
+ * den Ausfall-Merker.
+ *
+ * `staleWarning` = nicht überlagert, übersprungen oder pausiert, oder
+ * `platformFailed`. Pausierte werden je Anfrage bestimmt und nicht im
+ * Seitenmengen-Cache gespeichert, damit Treffer und Miss dieselbe Warnung
+ * tragen.
  *
  * @param items - Karten der Seite, wie die Pipeline sie liefert
- * @returns überlagerte Karten, Datenquelle und Warnflag
+ * @returns überlagerte Karten, Datenquelle, Warnflag und internes Fehlermerkmal
  */
 async function overlayPageFromPlatform<
     T extends { metadata?: Record<string, unknown> | null; contract?: Record<string, unknown> | null },
 >(items: T[]): Promise<PageOverlayResult<T>> {
     const chainId = getChainConfig().chain.id;
     const keyByIndex: Array<string | null> = [];
-    const identities: TokenIdentityInput[] = [];
-    const seen = new Set<string>();
+    const identityByKey = new Map<string, TokenIdentityInput>();
     let skipped = 0;
 
     for (const item of items) {
@@ -218,56 +284,128 @@ async function overlayPageFromPlatform<
         keyByIndex.push(key);
 
         // Mehrfach-Listings desselben Tokens gehen nur einmal raus.
-        if (!seen.has(key)) {
-            seen.add(key);
-            identities.push({ chainId, contractAddress: contractAddress.toLowerCase(), tokenId });
+        if (!identityByKey.has(key)) {
+            identityByKey.set(key, { chainId, contractAddress: contractAddress.toLowerCase(), tokenId });
         }
     }
+
+    const pageKeys = [...identityByKey.keys()];
 
     // Kein Aufruf. Leere Seite: nichts zu überlagern, keine Warnung. Nur
     // übersprungene Karten: nichts kam aus der Plattform, also lokal und als
-    // nicht überlagert gekennzeichnet.
-    if (identities.length === 0) {
+    // nicht überlagert gekennzeichnet — aber kein Plattformfehler.
+    if (pageKeys.length === 0) {
         return skipped > 0
-            ? { items, dataSource: 'local-fallback', staleWarning: true }
-            : { items, dataSource: 'platform', staleWarning: false };
+            ? { items, dataSource: 'local-fallback', staleWarning: true, platformFailed: false }
+            : { items, dataSource: 'platform', staleWarning: false, platformFailed: false };
     }
 
+    // Seitenmengen-Treffer: kein Aufruf, auch nicht bei gesetztem Merker —
+    // die Werte stammen aus einer erfolgreichen Antwort.
+    const cachedPage = await getPageOverlay(pageKeys);
+
+    if (cachedPage !== null) {
+        const { paused } = await filterPaused(pageKeys);
+        // Nicht überlagert ist jeder Schlüssel ohne Überlagerung im Eintrag —
+        // nicht nur `notOverlaid`: ein beim Miss pausierter Schlüssel steht in
+        // keiner der beiden Listen und bleibt lokal, auch wenn seine Pause
+        // innerhalb der 30 s abläuft.
+        const missing = pageKeys.some((key) => cachedPage.overlays[key] == null);
+
+        return {
+            items: applyPageOverlays(items, keyByIndex, cachedPage.overlays),
+            dataSource: 'platform',
+            staleWarning: missing || skipped > 0 || paused.length > 0,
+            platformFailed: false,
+        };
+    }
+
+    if (await isPlatformMarkedDown()) {
+        logger.debug({ requested: pageKeys.length }, 'marketplace_items_platform_overlay_marked_down');
+        return { items, dataSource: 'local-fallback', staleWarning: true, platformFailed: true };
+    }
+
+    const { active, paused } = await filterPaused(pageKeys);
+
+    // Alles pausiert: kein Aufruf, lokal mit Warnung. Kein Plattformfehler,
+    // die Antwort darf in den Antwort-Cache.
+    if (active.length === 0) {
+        return { items, dataSource: 'local-fallback', staleWarning: true, platformFailed: false };
+    }
+
+    const identities = active.map((key) => identityByKey.get(key) as TokenIdentityInput);
+    let response: Awaited<ReturnType<typeof discoverTokens>>;
+
+    // Nur der Aufruf selbst: sein Scheitern ist ein Plattformfehler.
     try {
-        const response = await discoverTokens(identities, undefined, {
+        response = await discoverTokens(identities, undefined, {
             timeoutMs: PLATFORM_OVERLAY_TIMEOUT_MS,
             maxAttempts: PLATFORM_OVERLAY_MAX_ATTEMPTS,
         });
-        const { overlays, notOverlaid } = buildItemOverlayMap([...seen], response.items);
-
-        const overlaid = items.map((item, index) => {
-            const key = keyByIndex[index] ?? null;
-            const overlay = key === null ? undefined : overlays[key];
-            return overlay === undefined ? item : applyItemOverlay(item, overlay);
-        });
-
-        if (notOverlaid.length > 0) {
-            logger.debug(
-                { requested: seen.size, notOverlaid: notOverlaid.length, skipped },
-                'marketplace_items_platform_overlay_partial'
-            );
-        }
-
-        return {
-            items: overlaid,
-            dataSource: 'platform',
-            staleWarning: notOverlaid.length > 0 || skipped > 0,
-        };
     } catch (error) {
         const failure = translatePlatformError(error);
 
         logger[failure.logLevel](
-            { code: failure.code, allowLocalFallback: failure.allowLocalFallback, requested: seen.size },
+            { code: failure.code, allowLocalFallback: failure.allowLocalFallback, requested: active.length },
             'marketplace_items_platform_overlay_failed'
         );
+        await markPlatformDown();
 
-        return { items, dataSource: 'local-fallback', staleWarning: true };
+        return { items, dataSource: 'local-fallback', staleWarning: true, platformFailed: true };
     }
+
+    let pageOverlay: CachedPageOverlay;
+    let toPause: string[];
+
+    // Abbildung der schon erhaltenen Antwort. Wirft sie (unerwartete, aber
+    // schemakonforme Form), ist das ein Fehler bei uns, kein Plattformausfall:
+    // kein Merker, kein `platformFailed`, lokal mit Warnung wie in A11a.
+    try {
+        pageOverlay = buildItemOverlayMap(active, response.items);
+
+        // Pausiert wird nur, was die Plattform mit queued/failed beantwortet
+        // hat — keine Ablehnung unseres Whitelist-Filters, kein Eintrag ohne
+        // Antwort, nichts außerhalb der Anfrage.
+        const activeSet = new Set(active);
+        toPause = response.items
+            .filter(
+                (entry) =>
+                    (entry.discoveryStatus === 'queued' || entry.discoveryStatus === 'failed') &&
+                    !isRejectedByWhitelist(entry)
+            )
+            .map((entry) => buildItemKey(entry.chainId, entry.contractAddress, entry.tokenId))
+            .filter((key) => activeSet.has(key));
+    } catch (error) {
+        logger.error(
+            { error: error instanceof Error ? error.message : String(error), requested: active.length },
+            'marketplace_items_platform_overlay_mapping_failed'
+        );
+
+        return { items, dataSource: 'local-fallback', staleWarning: true, platformFailed: false };
+    }
+
+    await setPageOverlay(pageKeys, pageOverlay);
+    await markPaused(toPause);
+
+    if (pageOverlay.notOverlaid.length > 0 || paused.length > 0) {
+        logger.debug(
+            {
+                requested: active.length,
+                notOverlaid: pageOverlay.notOverlaid.length,
+                paused: paused.length,
+                newlyPaused: toPause.length,
+                skipped,
+            },
+            'marketplace_items_platform_overlay_partial'
+        );
+    }
+
+    return {
+        items: applyPageOverlays(items, keyByIndex, pageOverlay.overlays),
+        dataSource: 'platform',
+        staleWarning: pageOverlay.notOverlaid.length > 0 || skipped > 0 || paused.length > 0,
+        platformFailed: false,
+    };
 }
 
 // Auto-start sync service in dev mode
@@ -931,6 +1069,7 @@ export const GET = apiHandler(async (request: NextRequest) => {
     let pageItems = items;
     let dataSource: 'platform' | 'local-fallback' = 'local-fallback';
     let staleWarning = false;
+    let platformFailed = false;
 
     if (platformOverlayRequested && isPlatformConfigured()) {
         const overlayStart = Date.now();
@@ -939,6 +1078,7 @@ export const GET = apiHandler(async (request: NextRequest) => {
         pageItems = overlay.items;
         dataSource = overlay.dataSource;
         staleWarning = overlay.staleWarning;
+        platformFailed = overlay.platformFailed;
     }
 
     const response: MarketplaceItemsResponse['data'] = {
@@ -981,9 +1121,11 @@ export const GET = apiHandler(async (request: NextRequest) => {
         staleWarning
     };
 
-    // Vorläufige Cache-Regel bis A11b: eine degradierte Antwort wird nicht
-    // gecacht, sonst sähen 15 s lang alle Besucher die lokalen Werte.
-    if (isDefaultBrowseQuery && !staleWarning) {
+    // Cache-Regel (A11b): nur ein Plattformfehler verhindert den Antwort-Cache.
+    // Hinge sie an `staleWarning`, verhinderte eine einzelne dauerhaft
+    // `failed` beantwortete Karte jeden Cache-Eintrag, und jede Anfrage löste
+    // einen Discover aus. `dataSource` ist ebenfalls kein Fehlermerkmal.
+    if (isDefaultBrowseQuery && !platformFailed) {
         await setSharedCacheValue(
             MARKETPLACE_DEFAULT_RESPONSE_CACHE_KEY,
             response,
@@ -1008,7 +1150,12 @@ export const GET = apiHandler(async (request: NextRequest) => {
     ].join(',');
 
     const apiResponse = apiSuccess(response);
-    apiResponse.headers.set('Cache-Control', 'public, s-maxage=10, stale-while-revalidate=30');
+    // Bei Plattformfehler auch kein CDN-/Browser-Cache: sonst hielte er die
+    // lokalen Werte über das Ende des Ausfalls hinaus fest.
+    apiResponse.headers.set(
+        'Cache-Control',
+        platformFailed ? 'no-store' : 'public, s-maxage=10, stale-while-revalidate=30'
+    );
     apiResponse.headers.set('X-API-Cache', 'MISS');
     apiResponse.headers.set('X-API-Timing', timingHeader);
     return apiResponse;

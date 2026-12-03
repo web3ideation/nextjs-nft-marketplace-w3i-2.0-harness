@@ -7,7 +7,8 @@
  *
  * Wird aufgerufen von:
  * - src/lib/nft-data-platform/write.test.ts
- * - src/app/api/marketplace/items/route.ts (`discoverTokens`, Überlagerung A11a)
+ * - src/app/api/marketplace/items/route.ts (`discoverTokens`, Überlagerung A11a;
+ *   `isRejectedByWhitelist`, Drosselung A11b)
  * - ab A5 und A6 die Wallet-Routen, ab A4b der Push-Pfad im Worker
  *
  * Wichtig:
@@ -99,6 +100,36 @@ export const DISCOVER_BATCH_LIMIT = 500;
 const NOT_WHITELISTED_MESSAGE =
     'Collection steht nicht auf der Diamond-Whitelist — kein Discover und kein Refresh ausgelöst.';
 
+/**
+ * Einträge, die **unser** Whitelist-Filter erzeugt hat.
+ *
+ * Ein internes Kennzeichen statt eines Felds: die Antwortform von
+ * `discoverTokens` bleibt unverändert, und der Aufrufer vergleicht keine
+ * Meldungstexte. `WeakSet`, damit kein Eintrag über seine Antwort hinaus
+ * festgehalten wird. Gelesen über `isRejectedByWhitelist`.
+ */
+const rejectedByWhitelist = new WeakSet<PlatformDiscoverItem>();
+
+/**
+ * Sagt, ob ein Discover-Eintrag von unserem Whitelist-Filter stammt und die
+ * Plattform nie erreicht hat.
+ *
+ * Gebraucht von der Drosselung der Überlagerung (A11b): pausiert wird nur,
+ * was die **Plattform** mit `queued` oder `failed` beantwortet hat. Würde eine
+ * Ablehnung pausiert, vergiftete ein vorübergehender Lesefehler der Whitelist
+ * (leere Menge) alle Identitäten für die ganze Pause.
+ *
+ * Erkennt nur den Eintrag selbst, den `discoverTokens` zurückgegeben hat —
+ * eine Kopie (Spread, JSON) verliert das Kennzeichen und gilt als
+ * Plattformantwort.
+ *
+ * @param item - Eintrag aus `discoverTokens(...).items`
+ * @returns `true`, wenn unser Filter den Eintrag erzeugt hat
+ */
+export function isRejectedByWhitelist(item: PlatformDiscoverItem): boolean {
+    return rejectedByWhitelist.has(item);
+}
+
 /** Je Aufruf überschreibbare Transportwerte für `discoverTokens`. */
 export type DiscoverRequestOptions = {
     /** Timeout je Versuch; ohne Angabe gilt die Konfiguration. */
@@ -173,7 +204,7 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
  * @returns Eintrag in der Form, die die Plattform für Ablehnungen verwendet
  */
 function rejectedItem(identity: TokenIdentityInput): PlatformDiscoverItem {
-    return {
+    const item: PlatformDiscoverItem = {
         chainId: identity.chainId,
         contractAddress: identity.contractAddress,
         tokenId: identity.tokenId,
@@ -184,6 +215,10 @@ function rejectedItem(identity: TokenIdentityInput): PlatformDiscoverItem {
         collection: null,
         message: NOT_WHITELISTED_MESSAGE,
     };
+
+    rejectedByWhitelist.add(item);
+
+    return item;
 }
 
 /**

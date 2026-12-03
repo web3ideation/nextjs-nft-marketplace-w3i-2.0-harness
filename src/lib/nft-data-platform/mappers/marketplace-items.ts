@@ -93,8 +93,9 @@ export function buildItemKey(chainId: number, contractAddress: string, tokenId: 
  * angefragten Schlüssel: „angefragt, aber nicht geantwortet" ist aus der
  * Antwort allein nicht zu bilden.
  *
- * @param requestedKeys - volle, deduplizierte Schlüsselmenge der Seite, vor
- *   jedem Abzug
+ * @param requestedKeys - deduplizierte Schlüssel, die tatsächlich angefragt
+ *   wurden. Seit A11b ohne die pausierten Schlüssel der Seite — die zählt die
+ *   Route je Anfrage selbst als nicht überlagert.
  * @param discoverItems - Einträge der Discover-Antwort
  * @returns Überlagerungen und nicht überlagerte Schlüssel
  */
