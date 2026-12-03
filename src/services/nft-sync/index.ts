@@ -255,12 +255,19 @@ export class NFTSyncService {
     }
 }
 
-// Singleton instance
-let syncServiceInstance: NFTSyncService | null = null;
+// Singleton instance, process-wide on globalThis: Next bundles src/instrumentation.ts
+// in its own webpack layer, so this module can exist twice in one process. A module
+// variable would yield two services (two listeners, duplicate writes).
+const SYNC_SERVICE_KEY = Symbol.for('w3i.nftSyncService');
 
+/**
+ * Liefert die eine NFTSyncService-Instanz dieses Prozesses (über alle Bundle-Schichten).
+ * @returns Geteilte Instanz, beim ersten Aufruf angelegt
+ */
 export function getNFTSyncService(): NFTSyncService {
-    if (!syncServiceInstance) {
-        syncServiceInstance = new NFTSyncService();
+    const store = globalThis as typeof globalThis & { [SYNC_SERVICE_KEY]?: NFTSyncService };
+    if (!store[SYNC_SERVICE_KEY]) {
+        store[SYNC_SERVICE_KEY] = new NFTSyncService();
     }
-    return syncServiceInstance;
+    return store[SYNC_SERVICE_KEY];
 }

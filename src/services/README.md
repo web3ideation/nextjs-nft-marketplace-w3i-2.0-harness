@@ -317,7 +317,7 @@ const enhanced = await enhancePendingTransaction(transaction);
 ### Initialize Services (Server-Side)
 
 ```typescript
-// instrumentation.ts or server startup
+// src/instrumentation.ts or server startup
 import { initializeServices } from "@/lib/init-services";
 
 export async function register() {

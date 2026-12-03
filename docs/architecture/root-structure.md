@@ -19,8 +19,7 @@ The root directory follows senior-level organization principles:
 ├── package.json          # Dependencies & scripts
 ├── postcss.config.mjs    # PostCSS (Tailwind)
 ├── tailwind.config.js    # Tailwind CSS
-├── tsconfig.json         # TypeScript config
-└── instrumentation.ts    # Next.js instrumentation hook
+└── tsconfig.json         # TypeScript config
 ```
 
 ### ✅ Meta Files
