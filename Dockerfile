@@ -12,7 +12,10 @@ COPY . .
 
 FROM source AS builder
 ENV NODE_ENV=production
-RUN npm run build
+# Heap-Grenze wie in nixpacks.toml und ci.yml: `next build` braucht seit der
+# aktiven Edge-Middleware (src/middleware.ts) mehr als Nodes Standard-Heap.
+# Nur fuer diesen RUN gesetzt, damit die Laufzeit-Stages unberuehrt bleiben.
+RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build
 
 FROM base AS web-runner
 ENV NODE_ENV=production
