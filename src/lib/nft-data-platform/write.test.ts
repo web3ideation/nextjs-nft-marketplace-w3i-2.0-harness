@@ -39,6 +39,7 @@ const {
     discoverTokens,
     discoverWalletHoldings,
     getWalletInventory,
+    isRejectedByWhitelist,
     queueCollectionRefresh,
     queueTokenRefresh,
 } = await import('@/lib/nft-data-platform/write');
@@ -409,6 +410,44 @@ describe('discoverTokens', () => {
         expect(paths).toHaveLength(2);
         expect((bodies[0] as { items: unknown[] }).items).toHaveLength(DISCOVER_BATCH_LIMIT);
         expect((bodies[1] as { items: unknown[] }).items).toHaveLength(100);
+    });
+});
+
+describe('isRejectedByWhitelist', () => {
+    it('erkennt die Ablehnung unseres Filters, aber nicht ein failed der Plattform', async () => {
+        isCollectionWhitelisted.mockImplementation(async (address: string) => address === '0xabc');
+        const { deps } = harness([discoverResponse([discoverItem('7', 'failed')])]);
+
+        const result = await discoverTokens([identity('7'), identity('8', '0xfremd')], deps);
+        const platformFailed = result.items.find((item) => item.tokenId === '7');
+        const filterRejected = result.items.find((item) => item.tokenId === '8');
+
+        expect(platformFailed?.discoveryStatus).toBe('failed');
+        expect(filterRejected?.discoveryStatus).toBe('failed');
+        expect(isRejectedByWhitelist(platformFailed!)).toBe(false);
+        expect(isRejectedByWhitelist(filterRejected!)).toBe(true);
+    });
+
+    it('laesst die Antwortform unveraendert — kein zusaetzliches Feld am Eintrag', async () => {
+        isCollectionWhitelisted.mockResolvedValue(false);
+        const { deps } = harness([]);
+
+        const result = await discoverTokens([identity('7')], deps);
+
+        expect(Object.keys(result.items[0] ?? {}).sort()).toEqual(
+            [
+                'chainId',
+                'collection',
+                'contractAddress',
+                'discoveryStatus',
+                'jobId',
+                'message',
+                'queuedJobId',
+                'token',
+                'tokenId',
+            ].sort()
+        );
+        expect(JSON.parse(JSON.stringify(result.items[0]))).toEqual(result.items[0]);
     });
 });
 
