@@ -3,7 +3,9 @@
  *
  * Zweck: Belegt die Plattform-Überlagerung der Marktplatz-Übersicht (A11a) —
  * Aufrufzahl, Abwahl, Ausfall mit Rückfall, Cache-Verhalten — und dass Suche
- * und Namenssortierung in der lokalen Pipeline bleiben.
+ * und Namenssortierung in der lokalen Pipeline bleiben. Dazu ihren Schutz
+ * (A11b): Ausfall-Merker, Pause je Identität, Seitenmengen-Cache und die
+ * Cache-Regel der Standardansicht über das interne Merkmal `platformFailed`.
  *
  * Wird aufgerufen von:
  * - Vitest (`npm run test:run`, `npm run check`)
@@ -14,12 +16,19 @@
  *   Dass ein Aufruf mit bis zu 500 Identitäten eine HTTP-Anfrage bleibt, belegt
  *   `src/lib/nft-data-platform/write.test.ts`.
  * - MongoDB, der gemeinsame Cache, der Dev-Autostart und `discoverTokens` sind
- *   ersetzt. Die Route hat keine einspeisbare Datenquelle; ihr eine zu geben
- *   wäre ein Umbau, den A11a ausdrücklich nicht macht.
+ *   ersetzt. Der gemeinsame Cache ist eine **zustandsbehaftete `Map`** (ohne
+ *   Ablauf), damit „zweiter Aufruf innerhalb der Pause" und „Merker gesetzt"
+ *   prüfbar sind; `beforeEach` leert sie. Den Ablauf belegt
+ *   `items-overlay-guard.test.ts` mit dem echten `shared-cache`. Ein Miss
+ *   liefert hier `undefined`, damit `== null` im Guard mitgeprüft ist.
+ * - Die Route hat keine einspeisbare Datenquelle; ihr eine zu geben wäre ein
+ *   Umbau, den A11a ausdrücklich nicht macht.
  * - Suche und Namenssortierung sind mit gemocktem `aggregate` nur als
  *   **Struktur-Test** der gebauten Pipeline prüfbar, nicht als Verhalten.
- * - **Vorläufig:** der Test „degradierte Antwort wird nicht gecacht" bildet die
- *   Übergangsregel bis A11b ab. A11b ersetzt Regel und Test.
+ * - **Der Regressionstest des bekannten A11a-Befunds ist Pflicht:** eine Karte,
+ *   die die Plattform dauerhaft mit `failed` (oder `queued`) beantwortet, darf
+ *   den Antwort-Cache der Standardansicht nicht mehr verhindern und darf
+ *   innerhalb der Pause keinen weiteren Discover für dieses Token auslösen.
  */
 
 import { NextRequest } from 'next/server';
@@ -33,6 +42,12 @@ const countDocuments = vi.fn();
 const discoverTokens = vi.fn();
 const getSharedCacheValue = vi.fn();
 const setSharedCacheValue = vi.fn();
+
+/** Zustand des gemeinsamen Caches: Wert als JSON und die gesetzte TTL. */
+const sharedCache = new Map<string, { json: string; ttlSeconds: number }>();
+
+/** Meldung, an der der Ersatz von `isRejectedByWhitelist` eine Ablehnung erkennt. */
+const WHITELIST_REJECTION = 'test: von unserem Filter abgelehnt';
 
 vi.mock('@/lib/mongodb', () => ({
     getDatabase: vi.fn(async () => ({
@@ -53,13 +68,18 @@ vi.mock('@/lib/dev-services-auto-start', () => ({}));
 
 vi.mock('@/lib/nft-data-platform/write', () => ({
     discoverTokens: (...args: unknown[]) => discoverTokens(...args),
+    isRejectedByWhitelist: (item: { message?: string }) => item.message === WHITELIST_REJECTION,
 }));
 
 const { GET } = await import('@/app/api/marketplace/items/route');
 
 const CHAIN_ID = 11155111;
 const CONTRACT = '0xabcdef0123456789abcdef0123456789abcdef01';
-const DEFAULT_CACHE_KEY = 'marketplace:items:default-response:v2';
+const DEFAULT_CACHE_KEY = 'marketplace:items:default-response:v3';
+const DOWN_KEY = 'platform:items-overlay:down';
+const PAGE_KEY_PREFIX = 'platform:items-overlay:page:v1:';
+
+type DiscoverStatus = 'ready' | 'queued' | 'failed';
 
 type Identity = { chainId: number; contractAddress: string; tokenId: string };
 
@@ -143,19 +163,83 @@ function platformToken(tokenId: string) {
  * @param status - Zustand aller Einträge
  * @returns Implementierung für die `discoverTokens`-Attrappe
  */
-function answerAll(status: 'ready' | 'queued') {
+function answerAll(status: DiscoverStatus) {
+    return answerBy(() => status);
+}
+
+/**
+ * Discover-Antwort mit einem Zustand je Token.
+ *
+ * @param statusOf - Zustand je Token-ID
+ * @param message - optional die Meldung aller Einträge (Whitelist-Ablehnung)
+ * @returns Implementierung für die `discoverTokens`-Attrappe
+ */
+function answerBy(statusOf: (tokenId: string) => DiscoverStatus, message?: string) {
     return async (identities: Identity[]) => ({
         ok: true,
         summary: { total: identities.length, ready: 0, queued: 0, failed: 0 },
-        items: identities.map((identity) => ({
-            ...identity,
-            discoveryStatus: status,
-            queuedJobId: null,
-            jobId: null,
-            token: status === 'ready' ? platformToken(identity.tokenId) : null,
-            collection: status === 'ready' ? { name: 'Plattform-Sammlung', symbol: 'PLT' } : null,
-        })),
+        items: identities.map((identity) => {
+            const status = statusOf(identity.tokenId);
+            return {
+                ...identity,
+                discoveryStatus: status,
+                queuedJobId: null,
+                jobId: null,
+                token: status === 'ready' ? platformToken(identity.tokenId) : null,
+                collection: status === 'ready' ? { name: 'Plattform-Sammlung', symbol: 'PLT' } : null,
+                ...(message === undefined ? {} : { message }),
+            };
+        }),
     });
+}
+
+/**
+ * Pausenschlüssel eines Tokens im gemeinsamen Cache.
+ *
+ * @param tokenId - Token-ID
+ * @returns Schlüssel
+ */
+function pauseKey(tokenId: string): string {
+    return `platform:discover:pause:${CHAIN_ID}:${CONTRACT}:${tokenId}`;
+}
+
+/**
+ * Setzt einen Eintrag im Cache-Ersatz, als hätte ein früherer Aufruf ihn geschrieben.
+ *
+ * @param key - Schlüssel
+ * @param value - Wert
+ */
+function seedCache(key: string, value: unknown): void {
+    sharedCache.set(key, { json: JSON.stringify(value), ttlSeconds: 60 });
+}
+
+/** Leert Antwort-Cache und Seitenmengen-Cache, lässt Pause und Merker stehen. */
+function clearResponseAndPageCache(): void {
+    for (const key of [...sharedCache.keys()]) {
+        if (key === DEFAULT_CACHE_KEY || key.startsWith(PAGE_KEY_PREFIX)) {
+            sharedCache.delete(key);
+        }
+    }
+}
+
+/**
+ * Liest den Antwort-Cache der Standardansicht.
+ *
+ * @returns gecachte Antwort oder `undefined`
+ */
+function cachedDefaultResponse(): ResponseData | undefined {
+    const entry = sharedCache.get(DEFAULT_CACHE_KEY);
+    return entry === undefined ? undefined : (JSON.parse(entry.json) as ResponseData);
+}
+
+/**
+ * Token-IDs eines `discoverTokens`-Aufrufs.
+ *
+ * @param callIndex - Index des Aufrufs
+ * @returns angefragte Token-IDs
+ */
+function requestedTokenIds(callIndex: number): string[] {
+    return (discoverTokens.mock.calls[callIndex][0] as Identity[]).map((identity) => identity.tokenId);
 }
 
 /**
@@ -175,11 +259,23 @@ function pageOf(items: unknown[]) {
  * @returns `data` der Antwort
  */
 async function callRoute(query = 'includeFilters=false'): Promise<ResponseData> {
+    return (await callRouteWithHeaders(query)).data;
+}
+
+/**
+ * Ruft die Route und liefert `data` und die Kopfzeilen.
+ *
+ * @param query - Querystring ohne `?`
+ * @returns `data` der Antwort und ihre Kopfzeilen
+ */
+async function callRouteWithHeaders(
+    query = 'includeFilters=false'
+): Promise<{ data: ResponseData; headers: Headers }> {
     const response = await GET(new NextRequest(`http://localhost/api/marketplace/items?${query}`));
     expect(response.status).toBe(200);
     const body = await response.json();
 
-    return body.data;
+    return { data: body.data, headers: response.headers };
 }
 
 /**
@@ -199,8 +295,16 @@ beforeEach(() => {
     getSharedCacheValue.mockReset();
     setSharedCacheValue.mockReset();
 
-    getSharedCacheValue.mockResolvedValue(null);
-    setSharedCacheValue.mockResolvedValue(undefined);
+    sharedCache.clear();
+    getSharedCacheValue.mockImplementation(async (key: string) => {
+        // Ein Miss liefert bewusst `undefined` statt `null`: der Guard muss
+        // beides als Miss lesen (`== null`).
+        const entry = sharedCache.get(key);
+        return entry === undefined ? undefined : JSON.parse(entry.json);
+    });
+    setSharedCacheValue.mockImplementation(async (key: string, value: unknown, ttlSeconds: number) => {
+        sharedCache.set(key, { json: JSON.stringify(value), ttlSeconds });
+    });
     discoverTokens.mockImplementation(answerAll('ready'));
     pageOf([pipelineItem('1'), pipelineItem('2')]);
 
@@ -404,14 +508,50 @@ describe('Antwort-Cache der Standardansicht', () => {
         expect(defaultKeyCalls(setSharedCacheValue)).toBe(1);
     });
 
-    // Vorläufig — A11b ersetzt Regel und Test.
-    it('cacht eine Antwort mit staleWarning nicht', async () => {
+    // A11a-Test, unter der Regel aus A11b weiterhin richtig: ein
+    // Plattformfehler. Umbenannt und um no-store und Merker erweitert.
+    it.each([
+        ['PlatformUnavailableError', () => new PlatformUnavailableError('weg', 503, null)],
+        ['PlatformResponseError', () => new PlatformResponseError('Form weicht ab', null, null)],
+    ])('cacht bei Plattformausfall nicht (%s): no-store, Merker gesetzt', async (_name, makeError) => {
+        discoverTokens.mockRejectedValue(makeError());
+
+        const { data, headers } = await callRouteWithHeaders('');
+
+        expect(data.staleWarning).toBe(true);
+        expect(defaultKeyCalls(setSharedCacheValue)).toBe(0);
+        expect(headers.get('Cache-Control')).toBe('no-store');
+        expect(sharedCache.has(DOWN_KEY)).toBe(true);
+        expect(sharedCache.get(DOWN_KEY)?.ttlSeconds).toBe(60);
+        // Kein Plattformfehler ist ein Grund zu pausieren.
+        expect([...sharedCache.keys()].some((key) => key.startsWith('platform:discover:pause:'))).toBe(false);
+    });
+
+    it('setzt Cache-Control public, wenn die Überlagerung gelingt', async () => {
+        const { headers } = await callRouteWithHeaders('');
+
+        expect(headers.get('Cache-Control')).toBe('public, s-maxage=10, stale-while-revalidate=30');
+    });
+
+    it('gibt das interne Merkmal platformFailed nicht in der Antwort aus', async () => {
         discoverTokens.mockRejectedValue(new PlatformUnavailableError('weg', 503, null));
 
         const body = await callRoute('');
 
+        expect(Object.keys(body)).not.toContain('platformFailed');
+    });
+
+    it.each([
+        ['ohne lesbare Identität', () => ({ ...pipelineItem('2'), resolvedTokenId: undefined })],
+        ['mit abweichender chainId', () => pipelineItem('2', 1)],
+    ])('cacht die Standardansicht mit einer übersprungenen Karte (%s), staleWarning: true', async (_name, makeItem) => {
+        pageOf([pipelineItem('1'), makeItem()]);
+
+        const body = await callRoute('');
+
         expect(body.staleWarning).toBe(true);
-        expect(defaultKeyCalls(setSharedCacheValue)).toBe(0);
+        expect(defaultKeyCalls(setSharedCacheValue)).toBe(1);
+        expect(cachedDefaultResponse()?.staleWarning).toBe(true);
     });
 
     it('ruft bei einem Treffer im Standard-Cache die Plattform nicht an', async () => {
@@ -431,6 +571,174 @@ describe('Antwort-Cache der Standardansicht', () => {
 
         expect(defaultKeyCalls(getSharedCacheValue)).toBe(0);
         expect(defaultKeyCalls(setSharedCacheValue)).toBe(0);
+    });
+});
+
+describe('Bekannter A11a-Befund — Regressionstest (Pflicht)', () => {
+    it.each(['failed', 'queued'] as const)(
+        'eine dauerhaft %s beantwortete Karte verhindert den Antwort-Cache nicht und wird pausiert',
+        async (status) => {
+            discoverTokens.mockImplementation(answerBy((tokenId) => (tokenId === '2' ? status : 'ready')));
+
+            // Aufruf 1: genau ein Discover, Antwort mit staleWarning im Cache.
+            const first = await callRoute('');
+
+            expect(discoverTokens).toHaveBeenCalledTimes(1);
+            expect(requestedTokenIds(0)).toEqual(['1', '2']);
+            expect(first.staleWarning).toBe(true);
+            expect(cachedDefaultResponse()?.staleWarning).toBe(true);
+            expect(sharedCache.get(pauseKey('2'))?.ttlSeconds).toBe(600);
+            expect(sharedCache.has(pauseKey('1'))).toBe(false);
+
+            // Aufruf 2 innerhalb der Pause, nach Ablauf von Antwort- und
+            // Seitenmengen-Cache: das Token geht nicht mehr raus.
+            clearResponseAndPageCache();
+            const second = await callRoute('');
+
+            expect(discoverTokens).toHaveBeenCalledTimes(2);
+            expect(requestedTokenIds(1)).toEqual(['1']);
+            expect(second.staleWarning).toBe(true);
+            expect(second.items[0].metadata.name).toBe('Plattform 1');
+            expect(second.items[1].metadata.name).toBe('Lokal 2');
+            expect(cachedDefaultResponse()?.staleWarning).toBe(true);
+        }
+    );
+});
+
+describe('Schutz der Überlagerung (A11b)', () => {
+    it('cacht die Standardansicht, wenn alle Karten übersprungen werden — kein Plattformfehler', async () => {
+        pageOf([pipelineItem('1', 1)]);
+
+        const { data, headers } = await callRouteWithHeaders('');
+
+        expect(discoverTokens).not.toHaveBeenCalled();
+        expect(data.staleWarning).toBe(true);
+        expect(cachedDefaultResponse()?.staleWarning).toBe(true);
+        expect(headers.get('Cache-Control')).toBe('public, s-maxage=10, stale-while-revalidate=30');
+    });
+
+    it('trägt staleWarning beim Seitenmengen-Treffer aus notOverlaid (queued beim Miss)', async () => {
+        discoverTokens.mockImplementation(answerBy((tokenId) => (tokenId === '2' ? 'queued' : 'ready')));
+
+        await callRoute();
+        // Pause abgelaufen, Seitenmengen-Eintrag noch gültig.
+        sharedCache.delete(pauseKey('2'));
+        const hit = await callRoute();
+
+        expect(discoverTokens).toHaveBeenCalledTimes(1);
+        expect(hit.staleWarning).toBe(true);
+    });
+
+    it('trägt staleWarning beim Treffer, wenn die Pause einer beim Miss pausierten Karte abgelaufen ist', async () => {
+        seedCache(pauseKey('2'), { pausedAt: Date.now() });
+
+        await callRoute();
+        sharedCache.delete(pauseKey('2'));
+        const hit = await callRoute();
+
+        expect(discoverTokens).toHaveBeenCalledTimes(1);
+        expect(hit.items[1].metadata.name).toBe('Lokal 2');
+        expect(hit.staleWarning).toBe(true);
+    });
+
+    it('setzt bei einem Abbildungsfehler nach erfolgreichem Aufruf keinen Merker', async () => {
+        discoverTokens.mockResolvedValue({ ok: true, summary: {}, items: null });
+
+        const { data, headers } = await callRouteWithHeaders('');
+
+        expect(data.staleWarning).toBe(true);
+        expect(sharedCache.has(DOWN_KEY)).toBe(false);
+        expect(cachedDefaultResponse()?.staleWarning).toBe(true);
+        expect(headers.get('Cache-Control')).toBe('public, s-maxage=10, stale-while-revalidate=30');
+    });
+
+    it('erzeugt für dieselbe Seitenmenge unter anderer Sortierung nur EINEN Aufruf', async () => {
+        await callRoute('includeFilters=false&sortBy=price');
+        pageOf([pipelineItem('2'), pipelineItem('1')]);
+        const second = await callRoute('includeFilters=false&sortBy=views');
+
+        expect(discoverTokens).toHaveBeenCalledTimes(1);
+        expect(second.items.map((item) => item.metadata.name)).toEqual(['Plattform 2', 'Plattform 1']);
+        expect(second.dataSource).toBe('platform');
+        expect(second.staleWarning).toBe(false);
+    });
+
+    it('ruft bei einem Seitenmengen-Treffer nicht an, auch bei gesetztem Merker — kein Plattformfehler', async () => {
+        await callRoute();
+        seedCache(DOWN_KEY, { markedAt: Date.now() });
+
+        const { data, headers } = await callRouteWithHeaders();
+
+        expect(discoverTokens).toHaveBeenCalledTimes(1);
+        expect(data.items[0].metadata.name).toBe('Plattform 1');
+        expect(data.staleWarning).toBe(false);
+        expect(headers.get('Cache-Control')).toBe('public, s-maxage=10, stale-while-revalidate=30');
+    });
+
+    it('ruft bei gesetztem Merker nicht an: lokal, staleWarning, no-store, kein Antwort-Cache', async () => {
+        seedCache(DOWN_KEY, { markedAt: Date.now() });
+
+        const { data, headers } = await callRouteWithHeaders('');
+
+        expect(discoverTokens).not.toHaveBeenCalled();
+        expect(data.items[0].metadata.name).toBe('Lokal 1');
+        expect(data.dataSource).toBe('local-fallback');
+        expect(data.staleWarning).toBe(true);
+        expect(headers.get('Cache-Control')).toBe('no-store');
+        expect(defaultKeyCalls(setSharedCacheValue)).toBe(0);
+    });
+
+    it('pausiert eine Ablehnung unseres Whitelist-Filters nicht', async () => {
+        discoverTokens.mockImplementation(answerBy(() => 'failed', WHITELIST_REJECTION));
+
+        const first = await callRoute();
+        clearResponseAndPageCache();
+        await callRoute();
+
+        expect(first.staleWarning).toBe(true);
+        expect(sharedCache.has(pauseKey('1'))).toBe(false);
+        expect(sharedCache.has(pauseKey('2'))).toBe(false);
+        expect(discoverTokens).toHaveBeenCalledTimes(2);
+        expect(requestedTokenIds(1)).toEqual(['1', '2']);
+    });
+
+    it('setzt für eine pausierte Identität staleWarning bei Miss UND Treffer', async () => {
+        seedCache(pauseKey('2'), { pausedAt: Date.now() });
+
+        const miss = await callRoute();
+        const hit = await callRoute();
+
+        expect(discoverTokens).toHaveBeenCalledTimes(1);
+        expect(requestedTokenIds(0)).toEqual(['1']);
+        expect(miss.staleWarning).toBe(true);
+        expect(hit.staleWarning).toBe(true);
+        expect(hit.items[0].metadata.name).toBe('Plattform 1');
+    });
+
+    it('ruft nicht an, wenn alle Identitäten pausiert sind — und cacht die Standardansicht', async () => {
+        seedCache(pauseKey('1'), { pausedAt: Date.now() });
+        seedCache(pauseKey('2'), { pausedAt: Date.now() });
+
+        const { data, headers } = await callRouteWithHeaders('');
+
+        expect(discoverTokens).not.toHaveBeenCalled();
+        expect(data.staleWarning).toBe(true);
+        expect(cachedDefaultResponse()?.staleWarning).toBe(true);
+        expect(headers.get('Cache-Control')).toBe('public, s-maxage=10, stale-while-revalidate=30');
+    });
+
+    it('legt die Seitenmenge mit 30 s ab und speichert pausierte Schlüssel nicht darin', async () => {
+        seedCache(pauseKey('2'), { pausedAt: Date.now() });
+
+        await callRoute();
+
+        const pageEntries = [...sharedCache.entries()].filter(([key]) => key.startsWith(PAGE_KEY_PREFIX));
+        expect(pageEntries).toHaveLength(1);
+        const [, entry] = pageEntries[0];
+        expect(entry.ttlSeconds).toBe(30);
+        const value = JSON.parse(entry.json) as { overlays: Record<string, unknown>; notOverlaid: string[] };
+        expect(Object.keys(value.overlays)).toEqual([`${CHAIN_ID}:${CONTRACT}:1`]);
+        expect(value.notOverlaid).toEqual([]);
     });
 });
 
