@@ -24,12 +24,50 @@
  * - minWatchlistCount: number
  * - sortBy: price|rating|views|likes|watchlistCount|name|created
  * - sortOrder: asc|desc
+ * - platformOverlay: 'false' schaltet die Plattform-Überlagerung für diesen
+ *   Aufruf ab (A11a). Gesetzt von `WalletNFTsService.enrichWithMarketplaceData`,
+ *   der nur Listing-Felder braucht.
+ *
+ * Plattform-Überlagerung (Paket A11a):
+ *
+ * - **Woher die Anzeigewerte kommen.** Auswahl, Filter, Suche, Sortierung,
+ *   Seitenbildung, Insights, Stats und Preise laufen unverändert in MongoDB.
+ *   Erst **nach** `$limit`, nur für die schon gewählte Seite, werden
+ *   `metadata` (Name, Beschreibung, externe URL, Animation, Bildgruppe mit
+ *   Varianten in der lokalen Schlüsselform) und
+ *   `contract.name`/`contract.symbol` feldweise aus der NFT Data Platform
+ *   überlagert (`mappers/marketplace-items.ts`). `owner`, `tokenURI`,
+ *   `totalSupply`, `blurDataURL` und `attributes` bleiben lokal.
+ * - **Aufrufzahl.** Höchstens **ein** `discoverTokens`-Aufruf je Anfrage.
+ *   `[Fakt]` `POST /api/v1/tokens/discover` nimmt bis zu 500 Identitäten
+ *   (Plattform, Prüfstand `cea0ea4`), die Seite hat höchstens 100 Karten;
+ *   `discoverTokens` stückelt erst ab 500. Der Route-Test misst die Zahl der
+ *   `discoverTokens`-Aufrufe an der Aufrufstelle, **nicht** HTTP-Anfragen —
+ *   die Stückelung belegt `write.test.ts`.
+ * - **Warum Suche und Namenssortierung lokal bleiben.** Sie laufen in der
+ *   Pipeline vor `$limit` gegen `nft_metadata`. Sie auf die Plattform zu legen
+ *   hieße, die Seitenbildung zu verlagern — das ist der offene E6-Rest, nicht
+ *   A11a. Folge: eine Karte kann unter ihrem lokalen Namen gefunden oder
+ *   einsortiert und mit dem Plattformnamen angezeigt werden.
+ * - **Ausfall.** Ein Versuch, 3 s, dann lokale Werte mit `staleWarning: true`.
+ * - **Noch nicht auslieferbar.** Drosselung, Ausfall-Merker und die endgültige
+ *   Cache-Semantik kommen mit A11b. Bis dahin bleibt das Flag aus.
  */
 
 import { NextRequest } from 'next/server';
 import { getDatabase } from '@/lib/mongodb';
 import { getSharedCacheValue, setSharedCacheValue } from '@/lib/redis/shared-cache';
 import { apiHandler, apiSuccess } from '@/lib/api';
+import { logger } from '@/lib/logger';
+import { isPlatformConfigured } from '@/lib/nft-data-platform/config';
+import {
+    applyItemOverlay,
+    buildItemKey,
+    buildItemOverlayMap,
+} from '@/lib/nft-data-platform/mappers/marketplace-items';
+import { translatePlatformError } from '@/lib/nft-data-platform/view-state';
+import { discoverTokens, type TokenIdentityInput } from '@/lib/nft-data-platform/write';
+import { getChainConfig } from '@/services/blockchain/rpc-config';
 import type { MarketplaceItemsResponse } from '@/types/marketplace/enriched-nft';
 import { devLog } from '@/utils';
 
@@ -103,6 +141,135 @@ async function getMarketplaceFilterOptionsCached(db: Awaited<ReturnType<typeof g
     return filterOptionsCache;
 }
 
+/**
+ * Zeitgrenze des Überlagerungsaufrufs.
+ *
+ * Die Übersicht ist die meistbesuchte Ansicht. Der Client wartet sonst bis zu
+ * 3 × 10 s (`config.ts`); hier wiegt eine schnelle lokale Antwort mehr als eine
+ * späte überlagerte (Plan v2 A11, Abschnitt 4).
+ */
+const PLATFORM_OVERLAY_TIMEOUT_MS = 3_000;
+
+/**
+ * Versuche des Überlagerungsaufrufs. Einer: jede Wiederholung wäre bei
+ * Discover ein neuer signierter POST mit schreibender Last auf der Plattform
+ * (`client.ts`), und der lokale Rückfall ist ohnehin da.
+ */
+const PLATFORM_OVERLAY_MAX_ATTEMPTS = 1;
+
+/** Ergebnis der Überlagerung einer Seite. */
+type PageOverlayResult<T> = {
+    items: T[];
+    dataSource: 'platform' | 'local-fallback';
+    staleWarning: boolean;
+};
+
+/**
+ * Überlagert die Anzeigewerte einer schon gewählten Seite aus der Plattform.
+ *
+ * Höchstens ein `discoverTokens`-Aufruf. Karten ohne lesbare Identität oder mit
+ * abweichender `chainId` werden nicht angefragt und zählen als nicht
+ * überlagert. Eine Karte ohne `marketplace.chainId` (Altdokument) gilt als
+ * Karte der konfigurierten Chain — beide Schreiber setzen Sepolia hart.
+ *
+ * **Fehler werden nicht geworfen**, auch nicht bei `allowLocalFallback: false`
+ * (etwa `PlatformResponseError`). Anders als die Detailseite zeigt die
+ * Übersicht viele Karten, und V32 nennt sie als „bleibt nutzbar" — gleiche
+ * Abwägung wie A9 in `/api/collections`. Die Protokollstufe kommt trotzdem aus
+ * der Übersetzung, ein Formfehler bleibt auf Stufe `error`.
+ *
+ * @param items - Karten der Seite, wie die Pipeline sie liefert
+ * @returns überlagerte Karten, Datenquelle und Warnflag
+ */
+async function overlayPageFromPlatform<
+    T extends { metadata?: Record<string, unknown> | null; contract?: Record<string, unknown> | null },
+>(items: T[]): Promise<PageOverlayResult<T>> {
+    const chainId = getChainConfig().chain.id;
+    const keyByIndex: Array<string | null> = [];
+    const identities: TokenIdentityInput[] = [];
+    const seen = new Set<string>();
+    let skipped = 0;
+
+    for (const item of items) {
+        const record = item as Record<string, unknown>;
+        const contractAddress = record.resolvedContractAddress;
+        const tokenId = record.resolvedTokenId;
+        const marketplace = record.marketplace as { chainId?: unknown } | null | undefined;
+        // Zahl, Zeichenkette oder BSON-Long: über Number() vergleichbar
+        // machen. Fehlt der Wert (Altdokument), gilt die Karte als Karte der
+        // konfigurierten Chain.
+        const rawChainId = marketplace?.chainId;
+        const listingChainId =
+            rawChainId === null || rawChainId === undefined ? null : Number(rawChainId);
+
+        if (
+            typeof contractAddress !== 'string' ||
+            contractAddress === '' ||
+            typeof tokenId !== 'string' ||
+            tokenId === '' ||
+            (listingChainId !== null && listingChainId !== chainId)
+        ) {
+            keyByIndex.push(null);
+            skipped += 1;
+            continue;
+        }
+
+        const key = buildItemKey(chainId, contractAddress, tokenId);
+        keyByIndex.push(key);
+
+        // Mehrfach-Listings desselben Tokens gehen nur einmal raus.
+        if (!seen.has(key)) {
+            seen.add(key);
+            identities.push({ chainId, contractAddress: contractAddress.toLowerCase(), tokenId });
+        }
+    }
+
+    // Kein Aufruf. Leere Seite: nichts zu überlagern, keine Warnung. Nur
+    // übersprungene Karten: nichts kam aus der Plattform, also lokal und als
+    // nicht überlagert gekennzeichnet.
+    if (identities.length === 0) {
+        return skipped > 0
+            ? { items, dataSource: 'local-fallback', staleWarning: true }
+            : { items, dataSource: 'platform', staleWarning: false };
+    }
+
+    try {
+        const response = await discoverTokens(identities, undefined, {
+            timeoutMs: PLATFORM_OVERLAY_TIMEOUT_MS,
+            maxAttempts: PLATFORM_OVERLAY_MAX_ATTEMPTS,
+        });
+        const { overlays, notOverlaid } = buildItemOverlayMap([...seen], response.items);
+
+        const overlaid = items.map((item, index) => {
+            const key = keyByIndex[index] ?? null;
+            const overlay = key === null ? undefined : overlays[key];
+            return overlay === undefined ? item : applyItemOverlay(item, overlay);
+        });
+
+        if (notOverlaid.length > 0) {
+            logger.debug(
+                { requested: seen.size, notOverlaid: notOverlaid.length, skipped },
+                'marketplace_items_platform_overlay_partial'
+            );
+        }
+
+        return {
+            items: overlaid,
+            dataSource: 'platform',
+            staleWarning: notOverlaid.length > 0 || skipped > 0,
+        };
+    } catch (error) {
+        const failure = translatePlatformError(error);
+
+        logger[failure.logLevel](
+            { code: failure.code, allowLocalFallback: failure.allowLocalFallback, requested: seen.size },
+            'marketplace_items_platform_overlay_failed'
+        );
+
+        return { items, dataSource: 'local-fallback', staleWarning: true };
+    }
+}
+
 // Auto-start sync service in dev mode
 import '@/lib/dev-services-auto-start';
 
@@ -114,6 +281,7 @@ export const GET = apiHandler(async (request: NextRequest) => {
         itemsAggregationMs: 0,
         totalCountMs: 0,
         filterOptionsMs: 0,
+        platformOverlayMs: 0,
     };
     const { searchParams } = new URL(request.url);
 
@@ -143,6 +311,9 @@ export const GET = apiHandler(async (request: NextRequest) => {
     const minLikes = searchParams.get('minLikes');
     const minWatchlistCount = searchParams.get('minWatchlistCount');
     const includeFilters = searchParams.get('includeFilters') !== 'false';
+    // Überlagerung bewusst abwählbar (A11a). Ein Aufrufer, der sie abwählt,
+    // bekommt das heutige Verhalten — auch beim Cache, siehe unten.
+    const platformOverlayRequested = searchParams.get('platformOverlay') !== 'false';
 
     // Parse sorting
     const sortBy = searchParams.get('sortBy') || 'price';
@@ -168,7 +339,12 @@ export const GET = apiHandler(async (request: NextRequest) => {
         !minWatchlistCount &&
         sortBy === 'price' &&
         sortOrder === 'desc' &&
-        includeFilters;
+        includeFilters &&
+        // Sonst schriebe `?platformOverlay=false` eine nicht überlagerte
+        // Antwort unter den Schlüssel der Standardansicht, und bei einem
+        // Treffer bekäme derselbe Aufruf überlagerte Daten, die er abgelehnt
+        // hat.
+        platformOverlayRequested;
 
     if (isDefaultBrowseQuery) {
         const cacheLookupStart = Date.now();
@@ -748,8 +924,25 @@ export const GET = apiHandler(async (request: NextRequest) => {
         devLog.debug('🏷️ [API] Available categories in admin_nft_insights:', categories);
     }
 
+    // Plattform-Überlagerung (A11a): nach $limit, nur für die gelieferte
+    // Seite, vor dem Schreiben in den Antwort-Cache. Bewusst aus heißt: kein
+    // Versuch, `local-fallback`, aber `staleWarning: false` — die Warnung
+    // bedeutet „versucht und nicht gelungen", nie „nicht versucht".
+    let pageItems = items;
+    let dataSource: 'platform' | 'local-fallback' = 'local-fallback';
+    let staleWarning = false;
+
+    if (platformOverlayRequested && isPlatformConfigured()) {
+        const overlayStart = Date.now();
+        const overlay = await overlayPageFromPlatform(items);
+        timings.platformOverlayMs = Date.now() - overlayStart;
+        pageItems = overlay.items;
+        dataSource = overlay.dataSource;
+        staleWarning = overlay.staleWarning;
+    }
+
     const response: MarketplaceItemsResponse['data'] = {
-        items: items as any[],
+        items: pageItems as unknown as MarketplaceItemsResponse['data']['items'],
         pagination: {
             page,
             limit,
@@ -783,10 +976,14 @@ export const GET = apiHandler(async (request: NextRequest) => {
             }
         },
         timestamp: Date.now(),
-        cached: false
+        cached: false,
+        dataSource,
+        staleWarning
     };
 
-    if (isDefaultBrowseQuery) {
+    // Vorläufige Cache-Regel bis A11b: eine degradierte Antwort wird nicht
+    // gecacht, sonst sähen 15 s lang alle Besucher die lokalen Werte.
+    if (isDefaultBrowseQuery && !staleWarning) {
         await setSharedCacheValue(
             MARKETPLACE_DEFAULT_RESPONSE_CACHE_KEY,
             response,
@@ -807,6 +1004,7 @@ export const GET = apiHandler(async (request: NextRequest) => {
         `count=${timings.totalCountMs}`,
         `filterOptions=${timings.filterOptionsMs}`,
         `cacheLookup=${timings.cacheLookupMs}`,
+        `platformOverlay=${timings.platformOverlayMs}`,
     ].join(',');
 
     const apiResponse = apiSuccess(response);

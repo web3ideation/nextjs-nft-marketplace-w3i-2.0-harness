@@ -74,6 +74,14 @@ export type PlatformRequestOptions = {
     body?: unknown;
     /** Überschreibt den Timeout aus der Konfiguration. */
     timeoutMs?: number;
+    /**
+     * Überschreibt die Zahl der Versuche aus der Konfiguration. Werte unter 1
+     * werden zu einem Versuch — sonst liefe die Schleife leer und es ginge
+     * keine einzige Anfrage raus. Gedacht für Aufrufer mit hartem Zeitbudget
+     * (A11a: Überlagerung in `/api/marketplace/items`), bei denen jede
+     * Wiederholung ein neuer signierter POST wäre.
+     */
+    maxAttempts?: number;
     /** Abbruchsignal des Aufrufers; wird vom Timeout getrennt behandelt. */
     signal?: AbortSignal;
 };
@@ -374,6 +382,10 @@ export async function requestPlatform(
     const randomUnit = deps.randomUnit ?? Math.random;
 
     const timeoutMs = options.timeoutMs ?? config.timeoutMs;
+    // Math.max(1, NaN) ist NaN, und die Schleife liefe leer — deshalb erst
+    // auf eine endliche Zahl prüfen.
+    const requestedAttempts = options.maxAttempts ?? config.maxAttempts;
+    const maxAttempts = Number.isFinite(requestedAttempts) ? Math.max(1, Math.floor(requestedAttempts)) : 1;
     const bodyString = serializeBody(options.body);
 
     // Ein Pfad ohne führenden Schrägstrich würde beim Zusammensetzen im
@@ -409,7 +421,7 @@ export async function requestPlatform(
         return timestamp;
     };
 
-    for (let attempt = 1; attempt <= config.maxAttempts; attempt += 1) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         const rateLimitWaitMs = getRateLimitWaitMs(options.credentials, now());
 
         if (rateLimitWaitMs > 0) {
@@ -462,7 +474,7 @@ export async function requestPlatform(
                 'nft_data_platform_request_failed'
             );
 
-            if (attempt === config.maxAttempts) {
+            if (attempt === maxAttempts) {
                 throw lastError;
             }
 
@@ -495,7 +507,7 @@ export async function requestPlatform(
                 'nft_data_platform_body_read_failed'
             );
 
-            if (attempt === config.maxAttempts) {
+            if (attempt === maxAttempts) {
                 throw lastError;
             }
 
@@ -549,7 +561,7 @@ export async function requestPlatform(
             );
         }
 
-        if (!lastError.retryable || attempt === config.maxAttempts) {
+        if (!lastError.retryable || attempt === maxAttempts) {
             throw lastError;
         }
 

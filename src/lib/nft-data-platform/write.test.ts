@@ -385,6 +385,16 @@ describe('discoverTokens', () => {
         );
     });
 
+    it('reicht maxAttempts je Aufruf durch — ein Versuch statt der konfigurierten drei', async () => {
+        const { paths, deps } = harness([{ ok: false, error: 'x', message: 'Testfall' }], 503);
+
+        await expect(
+            discoverTokens([identity('7')], deps, { timeoutMs: 3000, maxAttempts: 1 })
+        ).rejects.toMatchObject({ code: 'PLATFORM_UNAVAILABLE' });
+
+        expect(paths).toHaveLength(1);
+    });
+
     it('stueckelt auf Bloecke von hoechstens 500, statt die Plattform abzuweisen', async () => {
         const identities = Array.from({ length: DISCOVER_BATCH_LIMIT + 100 }, (_, index) =>
             identity(String(index))
