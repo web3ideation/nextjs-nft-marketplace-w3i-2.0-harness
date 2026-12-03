@@ -70,7 +70,7 @@ Implementierung: `src/lib/auth/session-token.ts` (gemeinsame Signatur/Verifikati
 | `GET`/`POST`/`PUT /api/user/interactions` | ❌ | eigene | eigene | `withAuth` + Adressvergleich |
 | `GET /api/user/nfts` | ❌ | eigene | eigene | `withAuth` + Adressvergleich |
 | `POST /api/user/nfts/sync` | ❌ | eigene | eigene | `withAuth` (Adresse aus Session) |
-| `/admin/*` (Seiten) | ❌ | ❌ | ✅ | `middleware.ts` (Edge) |
+| `/admin/*` (Seiten) | ❌ | ❌ | ✅ | `src/middleware.ts` (Edge) |
 | `/api/admin/**` | ❌ | ❌ | ✅ | `withAdmin` |
 | `/api/nft/admin/**` | ❌ | ❌ | ✅ | `withAdmin` |
 
