@@ -168,7 +168,7 @@ export function addConnection(controller: ReadableStreamDefaultController): void
 
     // Kein nacktes `void`: seit getSseChannel() wirft, wäre das eine
     // unbehandelte Rejection beim ersten SSE-Client — und der Prozess-Handler
-    // in instrumentation.ts hängt hinter `isDev`, greift in Produktion also
+    // in src/instrumentation.ts hängt hinter `isDev`, greift in Produktion also
     // nicht. Der lokale Broadcast läuft ohne Subscriber weiter, deshalb ist
     // Protokollieren und Weitermachen hier richtig, nicht Abbrechen.
     void ensureRedisSubscriber().catch((error: unknown) => {

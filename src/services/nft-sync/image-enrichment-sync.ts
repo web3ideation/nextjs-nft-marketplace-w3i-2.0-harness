@@ -604,4 +604,10 @@ export class NFTImageEnrichmentSync {
     }
 }
 
-export const imageEnrichmentSync = new NFTImageEnrichmentSync();
+// Process-wide on globalThis (same reason as getNFTSyncService): the instance started
+// from src/instrumentation.ts must be the one the admin metrics route reports on.
+const IMAGE_ENRICHMENT_KEY = Symbol.for('w3i.imageEnrichmentSync');
+const imageEnrichmentStore = globalThis as typeof globalThis & { [IMAGE_ENRICHMENT_KEY]?: NFTImageEnrichmentSync };
+imageEnrichmentStore[IMAGE_ENRICHMENT_KEY] ??= new NFTImageEnrichmentSync();
+
+export const imageEnrichmentSync: NFTImageEnrichmentSync = imageEnrichmentStore[IMAGE_ENRICHMENT_KEY];

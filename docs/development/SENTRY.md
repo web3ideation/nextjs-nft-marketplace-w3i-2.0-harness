@@ -16,10 +16,10 @@ Optional build-time values for source map upload:
 
 ## Configuration Files
 
-- `instrumentation-client.ts`
+- `src/instrumentation-client.ts`
 - `sentry.server.config.ts`
 - `sentry.edge.config.ts`
-- `instrumentation.ts` (contains `onRequestError` hook)
+- `src/instrumentation.ts` (contains `onRequestError` hook; initialises Sentry server-side itself, the two `sentry.*.config.ts` files are not imported anywhere)
 
 ## Notes
 

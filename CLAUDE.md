@@ -48,7 +48,7 @@ Node version: see `engines` in `package.json` and `.nvmrc` for the pinned dev ve
 
 This app runs as two separate processes sharing one codebase, controlled by `APP_RUNTIME_ROLE` (`web` | `worker` | `all`):
 
-- `instrumentation.ts` (Next.js server startup hook) calls `initializeBackgroundServices()` from `src/lib/init-services.ts` unless `APP_RUNTIME_ROLE=web`.
+- `src/instrumentation.ts` (Next.js server startup hook; must live in `src/` because the app is under `src/app` — a root-level copy is ignored) calls `initializeBackgroundServices()` from `src/lib/init-services.ts` unless `APP_RUNTIME_ROLE=web`.
 - The **worker** process runs the NFT sync service, MongoDB index setup, marketplace/image cache prewarming, and image enrichment — see `scripts/production/background-worker.ts` and `npm run worker:start`.
 - The **web** process (`APP_RUNTIME_ROLE=web`) skips all of that and only serves requests.
 - When developing locally with `npm run dev`, background services start in the same process (`role=all` by default).
@@ -85,7 +85,7 @@ Stateless, framework-agnostic business logic — never hold React state here, ne
 ### Deployment / process model
 
 - `nixpacks.toml` / `Dockerfile` build for Railway-style deployment; `APP_RUNTIME_ROLE` differentiates the web dyno from the worker dyno at runtime (same image, different start command — `npm start` vs `npm run worker:start`).
-- Sentry is wired in `instrumentation.ts` / `sentry.server.config.ts` / `sentry.edge.config.ts`.
+- Sentry (server/edge) is initialised in `src/instrumentation.ts`, the browser side in `src/instrumentation-client.ts`. The root files `sentry.server.config.ts` / `sentry.edge.config.ts` are not imported anywhere.
 
 ## Where to look for more detail
 

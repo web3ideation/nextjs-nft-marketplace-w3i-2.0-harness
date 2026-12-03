@@ -1,7 +1,7 @@
 /**
  * Global Initialization for Background Services
  * 
- * This file is imported early in the Next.js startup process via instrumentation.ts
+ * This file is imported early in the Next.js startup process via src/instrumentation.ts
  * It starts background services like NFT sync and real-time event listener.
  */
 
@@ -12,9 +12,31 @@ import { extractIpfsInfoFromUrl } from '@/utils/nft/image-url';
 import { promises as fs } from 'fs';
 import path from 'path';
 
-// Flag to ensure we only initialize once
-let isInitialized = false;
-let startupPromise: Promise<void> | null = null;
+/**
+ * Start-Status, prozessweit auf globalThis statt als Modulvariable.
+ * Grund: Next bündelt src/instrumentation.ts in einer eigenen Webpack-Schicht
+ * (`instrument`), API-Routen in einer anderen. Dieses Modul existiert dann
+ * zweimal im selben Prozess; eine Modulvariable würde Doppelstarts nicht
+ * verhindern (Instrumentation + Routen-Import von dev-services-auto-start).
+ */
+interface BackgroundStartupState {
+    isInitialized: boolean;
+    startupPromise: Promise<void> | null;
+}
+
+const STARTUP_STATE_KEY = Symbol.for('w3i.backgroundServices.startupState');
+
+/**
+ * Liefert den prozessweit geteilten Start-Status und legt ihn beim ersten Aufruf an.
+ * @returns Veränderbares Status-Objekt, in allen Bundle-Schichten dasselbe
+ */
+function getStartupState(): BackgroundStartupState {
+    const store = globalThis as typeof globalThis & { [STARTUP_STATE_KEY]?: BackgroundStartupState };
+    if (!store[STARTUP_STATE_KEY]) {
+        store[STARTUP_STATE_KEY] = { isInitialized: false, startupPromise: null };
+    }
+    return store[STARTUP_STATE_KEY];
+}
 
 export type BackgroundRuntimeRole = 'all' | 'web' | 'worker';
 
@@ -177,18 +199,19 @@ export async function initializeBackgroundServices(options: InitializeBackground
         return;
     }
 
-    // Only initialize once
-    if (isInitialized) {
-        if (waitForReady && startupPromise) {
-            await startupPromise;
+    // Only initialize once per process (see getStartupState for why this is global)
+    const state = getStartupState();
+    if (state.isInitialized) {
+        if (waitForReady && state.startupPromise) {
+            await state.startupPromise;
         }
         return;
     }
 
     devLog.info('🚀 Initializing background services...');
-    isInitialized = true;
+    state.isInitialized = true;
 
-    startupPromise = (async () => {
+    const startupPromise = (async () => {
         try {
             const runIndexSetup = enableIndexSetup ?? isEnabled(process.env.BACKGROUND_ENABLE_INDEX_SETUP, true);
             const runMarketplacePrewarm = enableMarketplacePrewarm ?? isEnabled(process.env.BACKGROUND_ENABLE_MARKETPLACE_PREWARM, true);
@@ -241,6 +264,7 @@ export async function initializeBackgroundServices(options: InitializeBackground
             // Don't throw - allow app to continue even if background services fail
         }
     })();
+    state.startupPromise = startupPromise;
 
     if (waitForReady) {
         await startupPromise;
