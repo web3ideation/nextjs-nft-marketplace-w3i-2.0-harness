@@ -465,6 +465,14 @@ Stufe 1 bei leerem Index: Signierung, 409-Test (Smoke-Lauf), 429-Verhalten, degr
 Registrierung. Stufe 2 nach Niklas' Backfill-Meldung: Wallet-Ansicht, Detailseite, Sell-Flow,
 Kaufpfad. Erst danach Flag an in der Produktion.
 
+**Geteilt am 03.12.2026 (Challenge A10 Stufe 1).** `[Fakt]` Die Registrierung (V63) ist Paket A4c,
+und A4c ist nicht gebaut. `[Schlussfolgerung]` Stufe 1 ist als Ganzes nicht abnehmbar. Sie zerfällt in
+**1a** (Signierung, 409, Scopes, Fensterzählung, 429, degradierter Pfad, Betrieb), die nach A1–A3b, A8
+und A11 laufen kann, weil sie bei leerem Index Transport und Fehlerpfade prüft und keine Lesepfade,
+und **1b** (Registrierung) nach A4c. Stufe 2 und das Umschalten bleiben hinter A5, A6 und A7c.
+Protokoll: `state/abnahme-plattform-integration.md`, Vertrag `state/tasks/a10-1a-abnahmeprotokoll.md`.
+Das Budget je Anfragepfad (Befund 6) bekommt einen eigenen Vertrag nach A5/A6.
+
 **Neu, Befund 20:** Ablageort ist `state/abnahme-plattform-integration.md`. v1 verwies von zwei
 Stellen auf A10, ohne eine Datei zu nennen — ein Nachweis ohne Ablageort ist in drei Wochen nicht
 auffindbar.
@@ -504,7 +512,9 @@ A1 ✔ ──► A2 ✔ ──► A8 ✔ ──► A3a ──┬──► A4a �
 
 A3b ──► A5 (E7) ──► A6 (E1)
 
-A5, A6, A7a-c, A9, A11 ──► A10 ──► Flag an ──► Abbauplan R2/R3
+A1–A3b, A8, A11 ──► A10-1a
+A4c ──► A10-1b
+A5, A6, A7a-c, A9, A11, A10-1a, A10-1b ──► A10 Stufe 2 ──► Flag an ──► Abbauplan R2/R3
 ```
 
 Stand 15.10.2026: A1, A2 und A8 sind gebaut und committet, dazu eine Korrekturrunde nach dem
