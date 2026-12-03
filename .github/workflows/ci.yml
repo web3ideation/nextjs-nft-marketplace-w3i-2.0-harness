@@ -59,5 +59,11 @@ jobs:
       - name: Dependency audit
         run: npm audit --omit=dev --audit-level=critical
 
+      # Heap-Grenze angehoben wie in nixpacks.toml (Produktions-Build). Ohne sie
+      # bricht `next build` mit "JavaScript heap out of memory" ab: Node setzt
+      # auf dem Runner rund 2 GB Heap, der Build braucht seit der aktiven
+      # Edge-Middleware (src/middleware.ts) mehr. Der Runner hat 7 GB RAM.
       - name: Build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npm run build
