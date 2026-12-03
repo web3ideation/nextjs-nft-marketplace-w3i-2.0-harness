@@ -440,21 +440,6 @@ Protokoll neben `remaining`.
 
 ---
 
-### 9️⃣ External API Integrations
-
-#### `GOOGLE_API_KEY`
-
-- **Purpose:** Google Cloud API access (Maps, Analytics, etc.)
-- **Type:** Secret
-- **Required:** No (optional features)
-- **Example:** `<GOOGLE_API_KEY>`
-- **Services:**
-  - Google Maps (location-based features)
-  - Google Analytics (usage tracking)
-- **Security:** Configure API restrictions in Google Cloud Console
-
----
-
 ### 🔟 Build & Deployment Configuration
 
 #### `NODE_ENV`
