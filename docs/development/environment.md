@@ -42,7 +42,6 @@ NEXT_PUBLIC_INFURA_URL_WSS=wss://sepolia.infura.io/ws/v3/YOUR_API_KEY
 NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID=your_walletconnect_project_id
 NEXT_PUBLIC_ALCHEMY_API_KEY=your_alchemy_api_key
 NEXT_PUBLIC_INFURA_API_KEY=your_infura_api_key
-GOOGLE_API_KEY=your_google_api_key
 JWT_SECRET=your_long_random_secret
 
 # Exchange Rate APIs
