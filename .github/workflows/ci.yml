@@ -5,6 +5,13 @@ on:
     branches: ["main"]
   pull_request:
 
+# Least privilege für den GITHUB_TOKEN: Die Kette liest nur den Code
+# (checkout) und lädt ein Artefakt hoch, das braucht keine Schreibrechte am
+# Repo. Ohne diesen Block gilt die Voreinstellung aus den Repo-Einstellungen,
+# die je nach Alter des Repos Schreibrechte auf alles vergibt.
+permissions:
+  contents: read
+
 jobs:
   # Jobname ist der Name des Required Status Check in der Branch Protection.
   # Er heißt bewusst wie die lokale Prüfkette (`npm run check`), damit lokal
