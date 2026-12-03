@@ -98,7 +98,7 @@ export {
     queueCollectionRefresh,
     queueTokenRefresh,
 } from '@/lib/nft-data-platform/write';
-export type { TokenIdentityInput } from '@/lib/nft-data-platform/write';
+export type { DiscoverRequestOptions, TokenIdentityInput } from '@/lib/nft-data-platform/write';
 
 export type {
     PlatformDiscoverItem,

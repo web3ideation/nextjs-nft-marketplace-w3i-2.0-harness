@@ -621,7 +621,7 @@ export class WalletNFTsService {
 
         try {
             // Fetch all marketplace items to check listing status
-            const response = await fetch('/api/marketplace/items?limit=100');
+            const response = await fetch('/api/marketplace/items?limit=100&platformOverlay=false');
             const result = await response.json();
 
             if (!result.success) {

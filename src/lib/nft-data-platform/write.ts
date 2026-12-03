@@ -7,6 +7,7 @@
  *
  * Wird aufgerufen von:
  * - src/lib/nft-data-platform/write.test.ts
+ * - src/app/api/marketplace/items/route.ts (`discoverTokens`, Überlagerung A11a)
  * - ab A5 und A6 die Wallet-Routen, ab A4b der Push-Pfad im Worker
  *
  * Wichtig:
@@ -97,6 +98,14 @@ export const DISCOVER_BATCH_LIMIT = 500;
 /** Meldung, die eine durch unseren Filter abgelehnte Identität trägt. */
 const NOT_WHITELISTED_MESSAGE =
     'Collection steht nicht auf der Diamond-Whitelist — kein Discover und kein Refresh ausgelöst.';
+
+/** Je Aufruf überschreibbare Transportwerte für `discoverTokens`. */
+export type DiscoverRequestOptions = {
+    /** Timeout je Versuch; ohne Angabe gilt die Konfiguration. */
+    timeoutMs?: number;
+    /** Zahl der Versuche; ohne Angabe gilt die Konfiguration. */
+    maxAttempts?: number;
+};
 
 export type TokenIdentityInput = {
     chainId: number;
@@ -280,11 +289,17 @@ export async function getWalletInventory(
  *
  * @param identities - Token-Identitäten, beliebig viele
  * @param deps - einspeisbare Transportumgebung für Tests
+ * @param options - optional Timeout und Versuchszahl je Block. Dritter
+ *   Parameter, damit bestehende Aufrufer unverändert bleiben. Gebraucht von
+ *   der Überlagerung in `/api/marketplace/items` (A11a), die ein hartes
+ *   Zeitbudget hat und keine Wiederholung will: jeder Versuch wäre ein neuer
+ *   signierter POST mit schreibender Last auf der Plattform.
  * @returns eine Antwort über alle Identitäten, abgelehnte als `failed`
  */
 export async function discoverTokens(
     identities: readonly TokenIdentityInput[],
-    deps?: PlatformTransportDeps
+    deps?: PlatformTransportDeps,
+    options?: DiscoverRequestOptions
 ): Promise<PlatformDiscoverResponse> {
     const { allowed, rejected } = await partitionByWhitelist(identities);
     const path = '/api/v1/tokens/discover';
@@ -292,7 +307,14 @@ export async function discoverTokens(
 
     for (const block of chunk(allowed, DISCOVER_BATCH_LIMIT)) {
         const { data } = await requestPlatform(
-            { method: 'POST', path, credentials: 'read', body: { items: block } },
+            {
+                method: 'POST',
+                path,
+                credentials: 'read',
+                body: { items: block },
+                timeoutMs: options?.timeoutMs,
+                maxAttempts: options?.maxAttempts,
+            },
             deps
         );
 

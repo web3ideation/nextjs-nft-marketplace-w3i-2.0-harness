@@ -243,6 +243,18 @@ export interface MarketplaceItemsResponse {
         };
         timestamp: number;
         cached: boolean;
+        /**
+         * Woher die Anzeigewerte (`metadata`, `contract.name/symbol`) stammen
+         * (A11a). `'local-fallback'` heißt: nicht oder nicht erfolgreich aus
+         * der NFT Data Platform überlagert.
+         */
+        dataSource?: 'platform' | 'local-fallback';
+        /**
+         * Wahr, wenn die Überlagerung versucht wurde und für mindestens eine
+         * Karte nicht gelang oder der Aufruf scheiterte (V32). Nie wahr, wenn
+         * die Überlagerung bewusst aus war.
+         */
+        staleWarning?: boolean;
     };
     error?: string;
 }

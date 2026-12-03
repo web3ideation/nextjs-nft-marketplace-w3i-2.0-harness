@@ -385,6 +385,64 @@ describe('requestPlatform — Timeout', () => {
     });
 });
 
+describe('requestPlatform — maxAttempts je Anfrage (A11a)', () => {
+    it('sendet bei maxAttempts: 1 genau einen Versuch, auch bei 5xx', async () => {
+        const { calls, sleeps, deps } = harness([failure(503, 'x'), success({ ok: true })]);
+
+        await expect(
+            requestPlatform({ method: 'POST', path: '/api/v1/x', credentials: 'read', maxAttempts: 1 }, deps)
+        ).rejects.toBeInstanceOf(PlatformUnavailableError);
+
+        expect(calls).toHaveLength(1);
+        expect(sleeps).toHaveLength(0);
+    });
+
+    it('sendet bei maxAttempts: 1 genau einen Versuch, auch bei Timeout', async () => {
+        const abortError = new Error('aborted');
+        abortError.name = 'TimeoutError';
+        const { calls, deps } = harness([abortError, success({ ok: true })]);
+
+        await expect(
+            requestPlatform({ method: 'POST', path: '/api/v1/x', credentials: 'read', maxAttempts: 1 }, deps)
+        ).rejects.toMatchObject({ name: 'PlatformTimeoutError' });
+
+        expect(calls).toHaveLength(1);
+    });
+
+    it('macht aus maxAttempts: 0 einen Versuch statt einer leeren Schleife', async () => {
+        const { calls, deps } = harness([success({ ok: true })]);
+
+        const result = await requestPlatform(
+            { method: 'GET', path: '/api/v1/x', credentials: 'read', maxAttempts: 0 },
+            deps
+        );
+
+        expect(result.attempts).toBe(1);
+        expect(calls).toHaveLength(1);
+    });
+
+    it('macht aus maxAttempts: NaN einen Versuch', async () => {
+        const { calls, deps } = harness([success({ ok: true })]);
+
+        await requestPlatform(
+            { method: 'GET', path: '/api/v1/x', credentials: 'read', maxAttempts: Number.NaN },
+            deps
+        );
+
+        expect(calls).toHaveLength(1);
+    });
+
+    it('nimmt ohne Angabe weiter den Wert aus der Konfiguration', async () => {
+        const { calls, deps } = harness([failure(503, 'x'), failure(503, 'x'), failure(503, 'x')]);
+
+        await expect(
+            requestPlatform({ method: 'GET', path: '/api/v1/x', credentials: 'read' }, deps)
+        ).rejects.toBeInstanceOf(PlatformUnavailableError);
+
+        expect(calls).toHaveLength(3);
+    });
+});
+
 describe('requestPlatform — was nicht wiederholt wird', () => {
     it('wiederholt einen 401 nicht, weil eine neue Signatur daran nichts ändert', async () => {
         const { calls, deps } = harness([failure(401, 'invalid_signature')]);
