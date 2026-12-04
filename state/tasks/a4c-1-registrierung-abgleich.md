@@ -16,7 +16,8 @@ Abgleich beim Start der Hintergrunddienste und danach im festen Takt. Prüfbar a
 Unit-Tests mit eingespeister Whitelist-Lesung, Transport und Store:
 - neue Adresse → ein Aufruf, Eintrag `registration_requested` mit `lastJobId`;
 - nächster Lauf, Plattform meldet `queued`/`running` → Eintrag bleibt
-  `registration_requested`; meldet sie `completed` → `registered`;
+  `registration_requested`; meldet sie `done` → `registered` (Korrektur beim Bau:
+  die Plattform meldet BullMQ-`completed` als `done`, `mapBullMqStateToJobStatus`);
 - Lauf ohne Änderung bei `registered` → **kein** Aufruf;
 - zwei gleichzeitige Läufe (Worker und Admin-Pfad) → ein Aufruf je Eintrag (Lease);
 - 429, 503, Timeout, Netzfehler oder `null` aus `queueCollectionRefresh` → Eintrag

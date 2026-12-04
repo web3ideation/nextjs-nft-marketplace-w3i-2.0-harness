@@ -181,6 +181,20 @@ export async function setupMongoDBIndexes() {
         );
         devLog.info('  ✅ admin_nft_insights: rarity_filter index');
 
+        // ============================================
+        // platform_collection_registrations (ADR 0003, A4c-1)
+        // ============================================
+        // Eindeutig: ein Dokument je Collection und Chain. Ohne den Index könnten
+        // zwei gleichzeitige Upserts (Worker-Takt und Admin-Knopf aus A4c-2) zwei
+        // Dokumente anlegen, und die Lease in `claim` schützte dann nichts mehr.
+        const platformRegistrations = db.collection('platform_collection_registrations');
+
+        await platformRegistrations.createIndex(
+            { chainId: 1, contractAddress: 1 },
+            { unique: true, name: 'unique_platform_registration', background: true }
+        );
+        devLog.info('  ✅ platform_collection_registrations: unique_platform_registration index');
+
         devLog.info('✅ [MongoDB] All indexes created successfully');
 
     } catch (error: any) {

@@ -7,6 +7,7 @@
 
 import { getNFTSyncService } from '@/services/nft-sync';
 import { imageEnrichmentSync } from '@/services/nft-sync/image-enrichment-sync';
+import { platformRegistrationSync } from '@/services/nft-sync/platform-registration-sync';
 import { devLog } from '@/utils';
 import { extractIpfsInfoFromUrl } from '@/utils/nft/image-url';
 import { promises as fs } from 'fs';
@@ -242,6 +243,18 @@ export async function initializeBackgroundServices(options: InitializeBackground
                     prewarmMarketplaceApi().catch(e => devLog.warn('MarketplacePrewarm error:', e));
                 }, 6_000);
             }
+
+            // Registrierung der Whitelist-Collections an der NFT Data Platform
+            // (V63, A4c-1). Startet nur bei konfigurierter Plattform; sonst eine
+            // info-Zeile. Nach dem Index-Setup, damit der eindeutige Index auf
+            // platform_collection_registrations beim ersten Lauf schon steht.
+            setTimeout(() => {
+                try {
+                    platformRegistrationSync.start();
+                } catch (e) {
+                    devLog.warn('⚠️ [PlatformRegistration] start failed (non-fatal):', e);
+                }
+            }, 10_000);
 
             // Image prewarm is intentionally skipped when ImageEnrichmentSync is enabled.
             // The enrichment worker already warms disk variants after each metadata pass,
