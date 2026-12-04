@@ -290,6 +290,29 @@ Aufrufprotokoll; eine fremde Collection erzeugt keinen Aufruf.
 `CollectionRemovedFromWhitelist` → Eintrag „Abmeldung an Plattform ausstehend" in der Admin-Ansicht,
 bis ein Admin ihn als gemeldet markiert. Plus Admin-Knopf als Nachzieh-Weg.
 
+> **Nachtrag 04.12.2026 — P9 entschieden, A4c geteilt (Challenge A4c, Entscheidung Niklas).**
+> Registriert wird über einen **Abgleich im Worker**, nicht über den Event-Listener: beim Start
+> und danach im festen Takt wird die Whitelist strikt gelesen und gegen den gespeicherten Stand
+> verglichen. Der Admin-Knopf ruft dieselbe Funktion auf. Begründung:
+> `[Fakt]` `src/services/marketplace/event-listener.ts` läuft auch im Browser
+> (`src/hooks/marketplace/useMarketplaceEvents.ts`) und hört per `watchContractEvent` über
+> WebSocket, ohne verpasste Blöcke nachzulesen. `[Schlussfolgerung]` Ein Ereignis während eines
+> Neustarts ginge verloren, „genau einmal" wäre nicht einhaltbar, und die Erweiterung träfe den
+> Pfad der Live-Aktualisierung (Befund 2b). Der Abgleich heilt verpasste Ereignisse von selbst.
+> `[Schlussfolgerung]` V62 blockiert damit den Bau nicht mehr, nur die Abnahme „automatisch
+> innerhalb eines Takts" in A10-1b, denn der Admin-Knopf registriert auch ohne Worker.
+> Schema: `docs/adr/0003-plattform-registrierungszustand.md`.
+>
+> - **A4c-1** Registrierung server-seitig: strikte Whitelist-Lesung, Store, Abgleich, Lease,
+>   Übersetzung von `409 collection_disabled`. Vertrag `state/tasks/a4c-1-registrierung-abgleich.md`.
+>   Schaltet A10-1b frei.
+> - **A4c-2** Admin-Ansicht in `/admin/marketplace`: Liste, „als gemeldet markieren",
+>   „Abgleich jetzt". `MarketplaceGovernanceSidebar` und `TransactionBuilder` zeigen den Zustand
+>   nicht (YAGNI).
+> - Abmeldung bleibt vorerst manuell, wie V63 sie beschreibt. `[offene Frage]` E-A4c-1
+>   (Wolfgang): entfernte Collections über
+>   `POST /api/v1/collections/:chainId/:contractAddress/status` automatisch abschalten?
+
 **Warum eigenes Paket, Befund 2(b) und 2(c).** `[Fakt]` Der bestehende Event-Pfad kann diese
 Ereignisse nicht hören: `src/services/marketplace/event-listener.ts` beobachtet
 `MARKETPLACE_EVENT_ABI = [...IDEATION_MARKET_FACET_ABI, ...BUYER_WHITELIST_FACET_ABI]` — die
@@ -504,7 +527,7 @@ Aufrufzahl messen.
 
 ```
 A1 ✔ ──► A2 ✔ ──► A8 ✔ ──► A3a ──┬──► A4a ──┬──► A3b ──► A4b
-                                  │          └──► A4c (Schema)
+                                  │          └──► A4c-1 ──► A4c-2
                                   │
                                   ├──► A7a ──► A7b ──► A7c (E8)
                                   ├──► A9 (E6)
@@ -513,8 +536,8 @@ A1 ✔ ──► A2 ✔ ──► A8 ✔ ──► A3a ──┬──► A4a �
 A3b ──► A5 (E7) ──► A6 (E1)
 
 A1–A3b, A8, A11 ──► A10-1a
-A4c ──► A10-1b
-A5, A6, A7a-c, A9, A11, A10-1a, A10-1b ──► A10 Stufe 2 ──► Flag an ──► Abbauplan R2/R3
+A4c-1 ──► A10-1b
+A5, A6, A7a-c, A9, A11, A4c-2, A10-1a, A10-1b ──► A10 Stufe 2 ──► Flag an ──► Abbauplan R2/R3
 ```
 
 Stand 15.10.2026: A1, A2 und A8 sind gebaut und committet, dazu eine Korrekturrunde nach dem
