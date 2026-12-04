@@ -159,3 +159,51 @@ der die Bildoptimierung auf dem VPS fährt. `[Schlussfolgerung]` Die zweite
 Revisionsbedingung („die Datenquellen-Migration fasst den Abhängigkeitsbaum
 ohnehin an") ist weiterhin der vorgesehene Anlass für den Sammelbump. Dieser
 Nachtrag erledigt die kritischen Befunde, nicht die Zurückstellung.
+
+---
+
+## Nachtrag, 04.12.2026 — gezielter `sharp`-Bump, Zurückstellung bleibt
+
+**Anlass.** `[Fakt]` Triage der Dependabot-Meldungen am 04.12.2026 (167 offen,
+davon 2 critical nur in Dev-Werkzeugen). `npm audit --omit=dev`: 52 Befunde,
+0 critical, 28 high. Das Gate ist grün; eine Revisionsbedingung dieser ADR ist
+**nicht** eingetreten. Der Nachtrag ist eine bewusste, von Niklas am
+04.12.2026 entschiedene Ausnahme für genau ein Paket.
+
+**Warum `sharp` und nur `sharp`.** `[Fakt]` `sharp` dekodiert fremde
+NFT-Bilder an zwei Stellen: `src/app/api/nft/image/[hash]/route.ts`
+(`compressImage`, Bild vom IPFS-Gateway) und
+`src/services/nft-sync/image-enrichment-sync.ts` (Worker). Dazu nutzt die
+Next-Bildoptimierung (`/_next/image`) ein eigenes `sharp`. Die drei
+High-Befunde (libvips, libheif, librsvg) sind ab 0.35.5 behoben.
+`[Schlussfolgerung]` Das ist der einzige High-Befund, bei dem
+Angreifer-kontrollierte Eingabe ohne Umweg durch eigenen Code in den
+verwundbaren Teil läuft. Die übrigen High-Befunde hängen überwiegend an den
+Wallet-Connectors von `wagmi` 2 und verlangen `wagmi` 3. Dafür gilt die
+Vorbedingung dieser ADR (E2E-Abdeckung des Kaufpfads) unverändert.
+
+**Was getan wurde.** `[Fakt]` `sharp` `^0.33.5` → `^0.35.6` (0.x-Sprung, also
+Breaking). Lockfile ändert nur `sharp`, `@img/*`, `@emnapi/runtime`, `semver`
+(Abhängigkeiten von `sharp`) und entfernt `color`/`color-string`/
+`simple-swizzle`/`is-arrayish`. `[Fakt]` `next` 15.5.28 deklariert
+`sharp: "^0.34.3 || ^0.35.5"`; das bisher verschachtelte
+`next/node_modules/sharp` 0.34.5 entfällt, Next nutzt jetzt dasselbe 0.35.6
+(`npm ls sharp`: „sharp@0.35.6 deduped"). Damit ist auch `/_next/image`
+abgedeckt.
+
+**Ein Bruch, der still gewesen wäre.** `[Fakt]` sharp 0.35 hat die
+Positionsform `sharpen(sigma, flat, jagged)` entfernt. Zur Laufzeit wirft sie
+**nicht**, sondern fällt auf das Standard-Schärfen zurück
+(`sharpenSigma = -1`). Gefangen hat das nur `tsc`. Die Bildroute nutzt jetzt
+die Objektform mit denselben Werten (`sigma 1.1, m1 1.0, m2 2.0`). Neuer Test
+`src/services/nft-sync/sharp-contract.test.ts` dekodiert und kodiert echt mit
+den Optionen von Route und Worker und hält die Mindestversion 0.35.5 fest.
+
+**Was ausdrücklich nicht getan wurde.** Kein `npm audit fix`, keine
+Overrides, kein Bump von `next`, `wagmi`, `viem`, `vitest`; der Schwellwert
+`critical` bleibt.
+
+**Was offen bleibt.** `[Fakt]` `npm audit --omit=dev` nach dem Bump:
+51 Befunde, 0 critical, 27 high, 23 moderate, 1 low. Triage und
+Folgezuschnitt (`next` 15.5.29, `wagmi` 3, Dev-Baum):
+Challenge-Datei `security/challenge-security-meldungen.md` im Projektordner.
