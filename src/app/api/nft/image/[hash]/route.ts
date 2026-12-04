@@ -335,7 +335,10 @@ async function compressImage(
                     fit: 'inside',
                     kernel: sharp.kernel.lanczos3,
                 })
-                .sharpen(1.1, 1.0, 2.0);
+                // Object form required since sharp 0.35 (positional args were removed and
+                // would silently fall back to the default mild sharpen). Same values as before:
+                // sigma 1.1, m1 (flat) 1.0, m2 (jagged) 2.0.
+                .sharpen({ sigma: 1.1, m1: 1.0, m2: 2.0 });
         }
 
         // For very large images, prioritize visual quality over max compression.
