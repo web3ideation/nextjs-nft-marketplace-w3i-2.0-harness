@@ -208,5 +208,14 @@ sie wieder gelten, sobald sich der Ablageort ändert.
   auf: Uhrzeit, Umgebungszustand (z. B. laufende Cloud-Sync) festhalten —
   ohne diese Angaben bleibt der Fehler unerklärbar.
 
+- Symptom: `next build` bricht in `src/app/layout.tsx` ab mit
+  `TypeError: Cannot read properties of null (reading '1')` aus dem
+  `next/font`-Loader — sporadisch in CI (mehrfach, 03.12.2026), dauerhaft in
+  Cloud-Sandboxen ohne Zugriff auf Google Fonts.
+- Ursache: `next/font/google` lädt die Schriften beim Build aus dem Netz.
+  Behoben durch Selbsthosting in `src/app/fonts/` über `next/font/local`.
+  Neue Schriften oder Gewichte dort ablegen (Herkunft/Lizenz:
+  `src/app/fonts/README.md`), nie wieder `next/font/google` einführen.
+
 - Projektspezifische Fallen hier ergänzen, sobald sie zweimal aufgetreten
   sind. Eine einmalige Beobachtung ist noch kein Muster.
