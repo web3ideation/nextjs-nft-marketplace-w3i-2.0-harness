@@ -438,6 +438,18 @@ getrennt, erlauben sich also zusammen das Doppelte. Geführt in
 `state/assumption-ledger.md` (13.10.2026); erkennbar an `sentInWindow` im
 Protokoll neben `remaining`.
 
+#### Registrierung an der Plattform (A4c-1)
+
+Der Abgleich registriert jede Collection der Diamond-Whitelist an der Plattform
+(V63, `src/services/nft-sync/platform-registration-sync.ts`). Er läuft nur in
+Prozessen mit Hintergrunddiensten (`APP_RUNTIME_ROLE` `worker` oder `all`) und nur,
+wenn die Plattform konfiguriert ist. Beide Variablen sind optional.
+
+| Name | Purpose | Default |
+|---|---|---|
+| `PLATFORM_REGISTRATION_SYNC_INTERVAL_MS` | Takt des Abgleichs; ein Lauf zusätzlich beim Start | `300000` |
+| `PLATFORM_REGISTRATION_MAX_ATTEMPTS` | Versuche je Collection, bevor sie als `registration_failed` stehen bleibt | `10` |
+
 ---
 
 ### 9️⃣ External API Integrations

@@ -9,6 +9,7 @@
  * - src/services/blockchain/collection-whitelist.test.ts
  * - ab A7a, A9 und A11 die migrierten Routen
  * - ab A4b der Push-Pfad im Worker
+ * - src/services/nft-sync/platform-registration-sync.ts (`readWhitelistStrict`, A4c-1)
  *
  * Wichtig:
  * - **Warum das überhaupt existiert.** Schon ein Token-Refresh registriert die
@@ -39,16 +40,17 @@
  *   fremde Collections indiziert werden — unsichtbar und nicht rückholbar.
  *   Eine leere Liste und eine gescheiterte Lesung sehen für den Aufrufer gleich
  *   aus; im Protokoll dürfen sie das nicht.
- * - **Die Frist ist ein Übergang.** Richtig wäre eine Invalidierung bei
- *   `CollectionAddedToWhitelist` und `CollectionRemovedFromWhitelist`. Der
- *   bestehende Event-Pfad hört diese Ereignisse nicht und kann es strukturell
- *   nicht (Advisor-Befund 2b) — das kommt mit A4c. Bis dahin gilt: zwischen
- *   einer Whitelist-Änderung und dem Ablauf der Frist ist unsere Antwort
- *   falsch. Eine Minute ist kurz genug, dass eine Freigabe zeitnah wirkt, und
- *   lang genug, dass eine Detailseiten-Welle nicht je Aufruf liest.
+ * - **Die Frist bleibt die Invalidierung des Filters.** Die Whitelist-Ereignisse
+ *   hört niemand (Entscheidung P9, 04.12.2026: Abgleich statt Event-Listener).
+ *   Der Registrierungsabgleich aus A4c-1 liest über `readWhitelistStrict` und
+ *   setzt dabei den Stand dieses Prozesses frisch; der Web-Prozess erfährt
+ *   davon nichts und folgt nach Ablauf der Frist. Eine Minute ist kurz genug,
+ *   dass eine Freigabe zeitnah wirkt, und lang genug, dass eine
+ *   Detailseiten-Welle nicht je Aufruf liest.
  * - **Prozesslokal, mit Absicht.** Web und Worker lesen je einmal pro Frist.
  *   Ein geteilter Zwischenspeicher über Redis brächte einen zweiten
- *   Invalidierungspfad, den A4c ohnehin ersetzt. Anders als beim
+ *   Invalidierungspfad für einen Wert, der sich nur über die MultiSig ändert.
+ *   Anders als beim
  *   Rate-Limit-Budget ist hier keine Obergrenze zu teilen, nur ein
  *   Leseergebnis.
  */
@@ -241,6 +243,51 @@ export async function getWhitelistedCollections(
 }
 
 /**
+ * Liest die Whitelist frisch von der Chain und **wirft** bei einem Fehler.
+ *
+ * Für den Registrierungsabgleich (A4c-1), nicht für den Filter. Der Filter
+ * darf eine gescheiterte Lesung als „nicht freigegeben" behandeln; der Abgleich
+ * darf das nicht, denn eine leere Menge hieße für ihn „alle Collections
+ * entfernt" (Challenge A4c, B4). Deshalb hier kein alter Stand und keine leere
+ * Menge als Ersatz, sondern ein Wurf.
+ *
+ * Eine gelungene Lesung ersetzt den Zwischenspeicher des Filters. Grund: Der
+ * Abgleich registriert gleich danach über `queueCollectionRefresh`, und das
+ * prüft selbst `isCollectionWhitelisted`. Mit einem veralteten Stand würde eine
+ * eben aufgenommene Collection dort still abgelehnt (Challenge A4c, B3). Den
+ * Stand frisch zu setzen spart gegenüber `invalidateWhitelistCache()` eine
+ * zweite RPC-Lesung. Das gilt nur in diesem Prozess; der Web-Prozess behält
+ * seine Frist.
+ *
+ * @param deps - einspeisbare Lesequelle und Uhr für Tests
+ * @returns kleingeschriebene Adressen; ungültige Einträge sind ausgelassen
+ * @throws Error wenn die Lesung scheitert
+ */
+export async function readWhitelistStrict(deps: WhitelistDeps = {}): Promise<ReadonlySet<string>> {
+    const read = deps.readWhitelist ?? readWhitelistFromChain;
+    const nowMs = (deps.nowMs ?? Date.now)();
+    const raw = await read();
+    const addresses = new Set<string>();
+
+    for (const entry of raw) {
+        const normalized = normalizeAddress(entry);
+
+        if (normalized === null) {
+            logger.warn({ entry }, 'marketplace_whitelist_entry_invalid');
+            continue;
+        }
+
+        addresses.add(normalized);
+    }
+
+    cache = { addresses, readAtMs: nowMs };
+    lastReadFailed = false;
+    retryNotBeforeMs = 0;
+
+    return addresses;
+}
+
+/**
  * Sagt, ob eine Collection auf der Diamond-Whitelist steht.
  *
  * Die Funktion, die jeder Discover-, Refresh- und Detail-Pfad vor einem
@@ -269,9 +316,8 @@ export async function isCollectionWhitelisted(
 /**
  * Wirft den Zwischenspeicher weg.
  *
- * Gedacht für A4c — dort löst ein `CollectionAddedToWhitelist`- oder
- * `CollectionRemovedFromWhitelist`-Ereignis die Invalidierung aus und ersetzt
- * damit die Frist — und für Tests.
+ * Gedacht für Tests und für eine Diagnose von Hand. Der Registrierungsabgleich
+ * braucht es nicht: `readWhitelistStrict` setzt den Stand selbst frisch.
  *
  * @returns nichts
  */

@@ -49,15 +49,20 @@ Option 1: Collection `platform_collection_registrations`.
     `lastJobId` gesetzt). Der Abgleich fragt im nächsten Lauf mit demselben Aufruf nach. Das ist
     idempotent, weil die Plattform eine deterministische Job-ID vergibt
     (`buildIdempotencyKey`, `packages/queue/src/index.ts` bei `cea0ea4`).
-  - `registered`: die Plattform meldet den Auftrag als `completed`.
+  - `registered`: die Plattform meldet den Auftrag als fertig (`status: 'done'`; BullMQ
+    `completed` wird dort zu `done`, `mapBullMqStateToJobStatus`).
   - `registration_failed`: die Höchstzahl an Versuchen ist erreicht. Keine automatischen
     Versuche mehr, `logger.error`, sichtbar in der Admin-Ansicht.
   - `reactivation_required`: die Plattform antwortet `409 collection_disabled`. Die Collection
     ist dort abgeschaltet und muss erst über die Status-Route reaktiviert werden (Scope
     `collections:write`). Keine automatischen Versuche.
-  - Entfernung nach `registration_requested` oder `registered` → `pending_deregistration` →
-    `deregistration_reported` (vom Admin gesetzt, A4c-2). Entfernung vorher → `withdrawn`.
+  - Entfernung, wenn die Plattform die Collection kennt → `pending_deregistration` →
+    `deregistration_reported` (vom Admin gesetzt, A4c-2). Sonst → `withdrawn`.
+    „Kennt sie" heißt: `registration_requested`, `registered`, oder `registration_failed`
+    mit gesetzter `lastJobId` (Nachtrag beim Bau, Code-Review A4c-1).
     Erneute Aufnahme → `pending_registration`.
+- Die Lease (`leaseUntil`) ist zugleich Schreibmarke: Ergebnisse eines Aufrufs werden nur
+  geschrieben, solange die Lease noch die eigene ist (Nachtrag beim Bau, Code-Review A4c-1).
 - Index in `src/lib/db/setup-indexes.ts`, Eintrag in `docs/database/README.md`.
 
 ## Begründung

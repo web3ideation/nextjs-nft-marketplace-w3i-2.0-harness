@@ -22,6 +22,7 @@ import {
     getWhitelistedCollections,
     invalidateWhitelistCache,
     isCollectionWhitelisted,
+    readWhitelistStrict,
 } from '@/services/blockchain/collection-whitelist';
 
 /** Adresse in Prüfsummen-Schreibweise, wie die Chain sie liefert. */
@@ -261,5 +262,42 @@ describe('Frist aus der Umgebung', () => {
         await getWhitelistedCollections({ readWhitelist: read, nowMs: () => clock });
 
         expect(calls()).toBe(1);
+    });
+});
+
+describe('strikte Lesung für den Registrierungsabgleich (A4c-1)', () => {
+    it('wirft bei einem Lesefehler, statt eine leere Menge zu liefern', async () => {
+        const kaputt = reader([new Error('RPC down')]);
+
+        await expect(readWhitelistStrict({ readWhitelist: kaputt.read })).rejects.toThrow('RPC down');
+    });
+
+    it('wirft auch dann, wenn ein alter Stand vorhanden ist', async () => {
+        const { read } = reader([[CHECKSUMMED], new Error('RPC down')]);
+
+        await getWhitelistedCollections({ readWhitelist: read });
+        await expect(readWhitelistStrict({ readWhitelist: read })).rejects.toThrow('RPC down');
+    });
+
+    it('normalisiert und lässt ungültige Einträge aus', async () => {
+        const { read } = reader([[CHECKSUMMED, 'keine-adresse']]);
+
+        const result = await readWhitelistStrict({ readWhitelist: read });
+
+        expect([...result]).toEqual([LOWERCASE]);
+    });
+
+    it('liest immer frisch und setzt den Stand des Filters, damit eine neue Collection sofort durchkommt', async () => {
+        const { read, calls } = reader([[FREMD], [FREMD, CHECKSUMMED]]);
+        const clock = 1_000_000;
+
+        await getWhitelistedCollections({ readWhitelist: read, nowMs: () => clock });
+        expect(await isCollectionWhitelisted(CHECKSUMMED, { readWhitelist: read, nowMs: () => clock })).toBe(false);
+
+        await readWhitelistStrict({ readWhitelist: read, nowMs: () => clock });
+
+        expect(calls()).toBe(2);
+        expect(await isCollectionWhitelisted(CHECKSUMMED, { readWhitelist: read, nowMs: () => clock })).toBe(true);
+        expect(calls()).toBe(2);
     });
 });
