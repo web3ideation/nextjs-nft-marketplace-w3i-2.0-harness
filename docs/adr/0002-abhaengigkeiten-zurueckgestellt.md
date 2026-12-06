@@ -228,3 +228,23 @@ Testrahmen) und #27 (`next`/`postcss`, CI rot).
 `[Schlussfolgerung]` Von den 167 offenen Dependabot-Meldungen betreffen 109
 die angehobenen Pakete. Der Rest hängt überwiegend am `wagmi`-2-Connector-Baum;
 dafür gilt die Vorbedingung dieser ADR (E2E-Abdeckung des Kaufpfads) unverändert.
+
+### Ergänzung, 06.12.2026 (zweite Runde) — vitest samt Coverage-Pin, next-Patch
+
+`[Fakt]` Nach dem Merge von #38 hat Dependabot neu zugeschnitten. Übernommen werden
+#39 (`zod` ^4.6.7, direkt, Minor), #40 (`lodash` 4.18.1), #41
+(`postcss-selector-parser` 6.1.6), #42 (`cross-spawn` 7.1.2, dev), #43 (`vitest`,
+`@vitest/ui` und `@vitest/coverage-v8` gemeinsam auf 4.1.12) und #46 (`next`
+15.5.29, Patch im deklarierten Bereich).
+
+`[Fakt]` Der Coverage-Provider bleibt **exakt** gepinnt (`4.1.12`, ohne Caret) und
+wird im selben Schritt wie `vitest` angehoben. Damit ist die Vorbedingung dieser ADR
+für den vitest-Bump erfüllt. `npm run test:coverage` Exit 0.
+
+`[Fakt]` Nicht übernommen: #44 (`wagmi` 3 + `viem`, CI rot; Vorbedingung
+E2E-Abdeckung des Kaufpfads gilt unverändert) und #45 (`@vitest/ui` 5, widerspricht
+dem gemeinsamen vitest-4-Stand aus #43).
+
+`[Fakt]` Messung danach: `npm audit` gesamt 0 critical (vorher 2, beide dev),
+`npm audit --omit=dev` 44 Befunde (23 high, 0 critical), vorher 46 (24 high).
+`npm run check` und `npm run build` Exit 0.
