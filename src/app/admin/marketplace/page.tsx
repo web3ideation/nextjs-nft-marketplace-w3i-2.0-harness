@@ -13,6 +13,7 @@ import { AdminModeIndicator } from '@/app/admin/components/shared/AdminModeIndic
 import { AdminPageShell } from '@/app/admin/components/shared/AdminPageShell';
 import { devLog } from '@/utils';
 import { AddressWithEns } from '@/app/admin/components/shared/AddressWithEns';
+import { PlatformRegistrationsPanel } from '@/app/admin/components/platform/PlatformRegistrationsPanel';
 
 export default function MarketplaceAdminPage() {
   const { address, isConnected } = useAccount();
@@ -642,6 +643,9 @@ export default function MarketplaceAdminPage() {
                 )}
               </div>
             </div>
+
+            {/* Registrierung an der NFT Data Platform (V63, A4c-2) */}
+            <PlatformRegistrationsPanel />
 
           </div>
     </AdminPageShell>

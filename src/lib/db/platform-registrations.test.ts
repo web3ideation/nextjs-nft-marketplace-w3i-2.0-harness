@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { createFakeCollection } from '@/lib/db/__fixtures__/fake-mongo-collection';
 import {
     createMongoRegistrationStore,
+    isKnownToPlatform,
     type RegistrationDocument,
     type RegistrationKey,
 } from '@/lib/db/platform-registrations';
@@ -225,4 +226,60 @@ describe('„Plattform kennt sie" bei registration_failed', () => {
 
         expect(rows[0]).toMatchObject({ status: 'withdrawn' });
     });
+
+    it('macht aus pending_registration mit Job-ID (nach „erneut versuchen") pending_deregistration', async () => {
+        const { store, rows } = setup();
+        await store.markSeen(KEY, T0);
+        Object.assign(rows[0], { status: 'registration_failed', lastJobId: 'job-1' });
+        await store.retryFailed(KEY, T0);
+
+        await store.markRemoved(KEY, later(T0, 1000));
+
+        expect(rows[0]).toMatchObject({ status: 'pending_deregistration' });
+        expect(isKnownToPlatform({ status: 'pending_registration', lastJobId: 'job-1' })).toBe(true);
+        expect(isKnownToPlatform({ status: 'pending_registration', lastJobId: null })).toBe(false);
+    });
+});
+
+describe('Admin-Aktionen (A4c-2)', () => {
+    it('markReported wandelt nur pending_deregistration und merkt sich den Admin', async () => {
+        const { store, rows } = setup();
+        await store.markSeen(KEY, T0);
+        rows[0].status = 'pending_deregistration';
+
+        expect(await store.markReported(KEY, '0xadmin', later(T0, 1000))).toBe(true);
+        expect(rows[0]).toMatchObject({ status: 'deregistration_reported', reportedBy: '0xadmin', reportedAt: later(T0, 1000) });
+        expect(await store.markReported(KEY, '0xadmin', later(T0, 2000))).toBe(false);
+    });
+
+    it.each(['registered', 'pending_registration', 'withdrawn'] as const)('markReported lässt %s stehen', async (status) => {
+        const { store, rows } = setup();
+        await store.markSeen(KEY, T0);
+        rows[0].status = status;
+
+        expect(await store.markReported(KEY, '0xadmin', T0)).toBe(false);
+        expect(rows[0]).toMatchObject({ status });
+    });
+
+    it('retryFailed setzt registration_failed zurück, die Job-ID bleibt', async () => {
+        const { store, rows } = setup();
+        await store.markSeen(KEY, T0);
+        Object.assign(rows[0], { status: 'registration_failed', attempts: 10, lastError: 'x', lastJobId: 'job-1' });
+
+        expect(await store.retryFailed(KEY, T0)).toBe(true);
+        expect(rows[0]).toMatchObject({ status: 'pending_registration', attempts: 0, lastError: null, lastJobId: 'job-1' });
+        expect(await store.claim(KEY, T0, LEASE_MS)).not.toBeNull();
+    });
+
+    it.each(['registered', 'reactivation_required', 'pending_deregistration'] as const)(
+        'retryFailed lässt %s stehen',
+        async (status) => {
+            const { store, rows } = setup();
+            await store.markSeen(KEY, T0);
+            rows[0].status = status;
+
+            expect(await store.retryFailed(KEY, T0)).toBe(false);
+            expect(rows[0]).toMatchObject({ status });
+        }
+    );
 });

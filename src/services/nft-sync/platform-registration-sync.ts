@@ -8,7 +8,7 @@
  * Wird aufgerufen von:
  * - src/lib/init-services.ts (Start und Takt, nur bei konfigurierter Plattform)
  * - src/services/nft-sync/platform-registration-sync.test.ts
- * - ab A4c-2 die Admin-Route („Abgleich jetzt")
+ * - src/app/api/admin/platform-registrations/route.ts („Abgleich jetzt", A4c-2)
  *
  * Wichtig:
  * - **Warum Abgleich und kein Event-Listener** (Entscheidung P9, 04.12.2026):
