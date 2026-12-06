@@ -9,6 +9,8 @@
  * - src/lib/nft-data-platform/config.ts
  * - später die migrierten Routen (A5–A9), die diese Fehler in eigene
  *   HTTP-Antworten übersetzen
+ * - src/services/nft-sync/platform-registration-sync.ts
+ *   (`PlatformCollectionDisabledError`, A4c-1)
  *
  * Wichtig:
  * - Diese Klassen erben ABSICHTLICH nicht von `ApiError` aus src/lib/api/errors.ts.
@@ -26,6 +28,9 @@ import { z } from 'zod';
 
 /** Stabiler Code für den degradierten Pfad (V32, A8). */
 export const PLATFORM_UNAVAILABLE = 'PLATFORM_UNAVAILABLE' as const;
+
+/** Fehlercode der Plattform für eine abgeschaltete Collection (Feld `error`). */
+export const COLLECTION_DISABLED_CODE = 'collection_disabled' as const;
 
 /**
  * Basisklasse aller Plattform-Fehler.
@@ -134,6 +139,25 @@ export class PlatformResponseError extends PlatformError {
 }
 
 /**
+ * Die Collection ist an der Plattform abgeschaltet (`409 collection_disabled`).
+ *
+ * Eigene Klasse, weil der Registrierungsabgleich (A4c-1) diesen Fall von jedem
+ * anderen 4xx unterscheiden muss: Ein erneuter Versuch hilft hier nie, die
+ * Collection muss erst über `POST /api/v1/collections/:chainId/:contractAddress/status`
+ * reaktiviert werden (Scope `collections:write`). Belegt am Plattform-Code bei
+ * `cea0ea4`, `apps/web/src/lib/collection-status-guard.ts`.
+ *
+ * Erbt von PlatformResponseError, damit `translatePlatformError` und jede
+ * bestehende `instanceof PlatformResponseError`-Prüfung unverändert greifen.
+ */
+export class PlatformCollectionDisabledError extends PlatformResponseError {
+    constructor(message: string) {
+        super(message, 409, COLLECTION_DISABLED_CODE);
+        this.name = 'PlatformCollectionDisabledError';
+    }
+}
+
+/**
  * Prüft, ob ein unbekannter Wert ein Plattform-Fehler ist.
  *
  * @param error - beliebiger gefangener Wert
@@ -179,6 +203,10 @@ export function normalizePlatformFailure(httpStatus: number, body: unknown): Pla
 
     if (httpStatus === 409 && platformCode === 'replayed_request') {
         return new PlatformReplayError(`Signatur bereits verwendet (${label})`);
+    }
+
+    if (httpStatus === 409 && platformCode === COLLECTION_DISABLED_CODE) {
+        return new PlatformCollectionDisabledError(`Collection an der Plattform abgeschaltet (${label})`);
     }
 
     if (httpStatus === 429) {

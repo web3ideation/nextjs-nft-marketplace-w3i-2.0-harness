@@ -56,6 +56,15 @@ User interaction data:
 - Average rating, rating count
 - Per-user interactions
 
+### **platform_collection_registrations**
+Betriebszustand, kein NFT-Datum: der Registrierungsstand jeder Whitelist-Collection
+an der NFT Data Platform (V63). Ein Dokument je `chainId` + `contractAddress`
+(kleingeschrieben, eindeutiger Index `unique_platform_registration`). Zustände und
+Felder: `docs/adr/0003-plattform-registrierungszustand.md`. Geschrieben vom
+Abgleich in `src/services/nft-sync/platform-registration-sync.ts` über
+`src/lib/db/platform-registrations.ts`; braucht keine Invalidierung über
+`src/lib/cache.ts`.
+
 ## Quick Links
 
 - **Main Docs**: [../README.md](../README.md)
