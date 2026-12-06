@@ -59,7 +59,9 @@ Option 1: Collection `platform_collection_registrations`.
   - Entfernung, wenn die Plattform die Collection kennt → `pending_deregistration` →
     `deregistration_reported` (vom Admin gesetzt, A4c-2). Sonst → `withdrawn`.
     „Kennt sie" heißt: `registration_requested`, `registered`, oder `registration_failed`
-    mit gesetzter `lastJobId` (Nachtrag beim Bau, Code-Review A4c-1).
+    mit gesetzter `lastJobId` (Nachtrag beim Bau, Code-Review A4c-1), ebenso
+    `pending_registration` mit gesetzter `lastJobId` — nach „erneut versuchen" oder erneuter
+    Aufnahme bleibt die Job-ID stehen (Nachtrag beim Bau, Code-Review A4c-2).
     Erneute Aufnahme → `pending_registration`.
 - Die Lease (`leaseUntil`) ist zugleich Schreibmarke: Ergebnisse eines Aufrufs werden nur
   geschrieben, solange die Lease noch die eigene ist (Nachtrag beim Bau, Code-Review A4c-1).

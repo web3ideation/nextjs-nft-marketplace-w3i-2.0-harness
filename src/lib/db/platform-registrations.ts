@@ -8,7 +8,8 @@
  * Wird aufgerufen von:
  * - src/services/nft-sync/platform-registration-sync.ts (Abgleich, A4c-1)
  * - src/lib/db/platform-registrations.test.ts
- * - ab A4c-2 die Admin-Route (Liste, „als gemeldet markieren")
+ * - src/app/api/admin/platform-registrations/route.ts (Liste, „als gemeldet
+ *   markieren", „erneut versuchen", A4c-2)
  *
  * Wichtig:
  * - **Schema und Zustände stehen in `docs/adr/0003-plattform-registrierungszustand.md`.**
@@ -26,9 +27,11 @@
  *   Plattform-Auftrag verhindert dagegen nicht die Lease allein, sondern die
  *   deterministische Job-ID der Plattform.
  * - **„Plattform kennt sie"** heißt: Zustand `registration_requested` oder
- *   `registered`, oder `registration_failed` mit gesetzter `lastJobId` (das
- *   Nachfragen hat aufgegeben, der Auftrag existiert dort trotzdem). Nur dann
- *   wird aus einer Entfernung `pending_deregistration`, sonst `withdrawn`.
+ *   `registered`, oder `pending_registration`/`registration_failed` mit
+ *   gesetzter `lastJobId` (das Nachfragen hat aufgegeben, ein Admin hat
+ *   „erneut versuchen" gedrückt oder die Collection wurde wieder aufgenommen —
+ *   der Auftrag existiert dort trotzdem). Nur dann wird aus einer Entfernung
+ *   `pending_deregistration`, sonst `withdrawn`.
  * - **Adressen sind kleingeschrieben**, bevor sie hier ankommen. Der eindeutige
  *   Index würde sonst Prüfsummen- und Kleinschreibung als zwei Collections
  *   führen.
@@ -92,7 +95,7 @@ const REMOVED_STATUSES: readonly RegistrationStatus[] = ['pending_deregistration
 const KNOWN_TO_PLATFORM_FILTER: Filter<RegistrationDocument> = {
     $or: [
         { status: { $in: ['registration_requested', 'registered'] } },
-        { status: 'registration_failed', lastJobId: { $ne: null } },
+        { status: { $in: ['pending_registration', 'registration_failed'] }, lastJobId: { $ne: null } },
     ],
 };
 
@@ -106,14 +109,14 @@ export function isKnownToPlatform(entry: Pick<RegistrationDocument, 'status' | '
     return (
         entry.status === 'registration_requested' ||
         entry.status === 'registered' ||
-        (entry.status === 'registration_failed' && entry.lastJobId !== null)
+        ((entry.status === 'pending_registration' || entry.status === 'registration_failed') && entry.lastJobId !== null)
     );
 }
 
 /**
  * Zustände, in denen die Plattform nichts abzumelden hat. Wird in `markRemoved`
- * NACH dem Bekannt-Filter angewendet; ein `registration_failed` mit Job-ID ist
- * dann schon `pending_deregistration` und trifft hier nicht mehr.
+ * NACH dem Bekannt-Filter angewendet; ein Eintrag mit Job-ID ist dann schon
+ * `pending_deregistration` und trifft hier nicht mehr.
  */
 const NOT_KNOWN_TO_PLATFORM: readonly RegistrationStatus[] = [
     'pending_registration',
@@ -148,6 +151,10 @@ export interface RegistrationStore {
     markFailed(key: RegistrationKey, update: FailureUpdate, now: Date, lease: Date): Promise<boolean>;
     /** Collection steht nicht mehr auf der Whitelist. */
     markRemoved(key: RegistrationKey, now: Date): Promise<void>;
+    /** Admin hat die Abmeldung an die Plattform gemeldet (A4c-2). false: nicht pending_deregistration. */
+    markReported(key: RegistrationKey, adminAddress: string, now: Date): Promise<boolean>;
+    /** Admin stößt eine aufgegebene Registrierung erneut an (A4c-2). false: nicht registration_failed. */
+    retryFailed(key: RegistrationKey, now: Date): Promise<boolean>;
 }
 
 /**
@@ -313,6 +320,39 @@ export function createMongoRegistrationStore(
                 { ...byKey(key), status: { $in: [...NOT_KNOWN_TO_PLATFORM] } },
                 { $set: { status: 'withdrawn', removedAt: now, leaseUntil: null, updatedAt: now } }
             );
+        },
+
+        async markReported(key, adminAddress, now) {
+            const collection = await resolveCollection();
+
+            const result = await collection.updateOne(
+                { ...byKey(key), status: 'pending_deregistration' },
+                { $set: { status: 'deregistration_reported', reportedAt: now, reportedBy: adminAddress, updatedAt: now } }
+            );
+
+            return result.matchedCount === 1;
+        },
+
+        async retryFailed(key, now) {
+            const collection = await resolveCollection();
+
+            // Die Job-ID bleibt stehen: kennt die Plattform den Auftrag schon,
+            // meldet der nächste Aufruf ihn idempotent zurück.
+            const result = await collection.updateOne(
+                { ...byKey(key), status: 'registration_failed' },
+                {
+                    $set: {
+                        status: 'pending_registration',
+                        attempts: 0,
+                        lastError: null,
+                        nextAttemptAt: null,
+                        leaseUntil: null,
+                        updatedAt: now,
+                    },
+                }
+            );
+
+            return result.matchedCount === 1;
         },
     };
 }

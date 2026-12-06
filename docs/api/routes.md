@@ -346,6 +346,25 @@ Recalculate NFT statistics from raw data.
 
 ---
 
+### GET / POST `/api/admin/platform-registrations`
+
+Registration state of the whitelisted collections at the NFT Data Platform (V63,
+packages A4c-1 and A4c-2). Admin session required (`apiHandler` with `admin: true`,
+rate limit tier STRICT).
+
+- `GET` returns `{ chainId, platformConfigured, items[] }` for the current chain,
+  sorted by what needs an admin first. States: `docs/adr/0003-plattform-registrierungszustand.md`.
+- `POST { "action": "mark_reported", "contractAddress": "0x…" }`: only from
+  `pending_deregistration`; stores the admin address as `reportedBy`.
+- `POST { "action": "retry", "contractAddress": "0x…" }`: only from `registration_failed`.
+- `POST { "action": "reconcile" }`: runs the reconcile from A4c-1 now; 409 if the
+  platform is not configured.
+
+Errors: 400 invalid body, 401/403 no admin session, 404 unknown collection,
+409 entry not in the expected state.
+
+---
+
 ## Session API
 
 ### GET `/api/auth/session`
