@@ -1,4 +1,20 @@
 ﻿'use client'
+/**
+ * Datei: src/components/layout/Web3Provider.tsx
+ *
+ * Zweck: Stellt wagmi, React Query, Apollo und RainbowKit bereit und versucht bei
+ * getrennter Wallet, die Verbindung wiederherzustellen (`WalletConnectionSync`).
+ *
+ * Wird aufgerufen von:
+ * - src/components/layout/ClientLayout.tsx
+ *
+ * Wichtig:
+ * - `isConnecting` gehört nicht in die Deps des Reconnect-Effekts. Jeder Versuch
+ *   schaltet den Wert um; der Effekt liefe neu, startete sofort den nächsten
+ *   Versuch und blockierte so den Haupt-Thread (Seite friert ein).
+ * - `reconnectAsync` statt `reconnect`: Nur die Async-Variante liefert ein Promise,
+ *   ohne das die Sperre gegen parallele Versuche sofort wieder frei wäre.
+ */
 import '@rainbow-me/rainbowkit/styles.css'
 import { RainbowKitProvider, darkTheme } from '@rainbow-me/rainbowkit'
 import { WagmiProvider, useAccount, useReconnect } from 'wagmi'
@@ -11,8 +27,9 @@ import apolloClient from '@/config/apolloClient'
 
 function WalletConnectionSync() {
     const { isConnected, isConnecting } = useAccount();
-    const { reconnect } = useReconnect();
+    const { reconnectAsync } = useReconnect();
     const isReconnectingRef = useRef(false);
+    const isConnectingRef = useRef(isConnecting);
     const [hydrated, setHydrated] = useState(false);
 
     useEffect(() => {
@@ -26,14 +43,19 @@ function WalletConnectionSync() {
         };
     }, []);
 
+    // Must stay above the reconnect effect, which reads the ref when it runs.
+    useEffect(() => {
+        isConnectingRef.current = isConnecting;
+    }, [isConnecting]);
+
     useEffect(() => {
         if (!hydrated || isConnected) return;
 
         const safeReconnect = async () => {
-            if (isConnected || isConnecting || isReconnectingRef.current) return;
+            if (isConnected || isConnectingRef.current || isReconnectingRef.current) return;
             isReconnectingRef.current = true;
             try {
-                await reconnect();
+                await reconnectAsync();
             } catch {
                 // no-op: best-effort sync for WalletConnect mobile QR flows
             } finally {
@@ -66,7 +88,7 @@ function WalletConnectionSync() {
             window.removeEventListener('focus', onFocus);
             document.removeEventListener('visibilitychange', onVisibility);
         };
-    }, [hydrated, isConnected, isConnecting, reconnect]);
+    }, [hydrated, isConnected, reconnectAsync]);
 
     return null;
 }
