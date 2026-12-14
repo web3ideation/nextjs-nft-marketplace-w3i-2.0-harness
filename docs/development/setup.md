@@ -252,6 +252,48 @@ npm run build
 npm start
 ```
 
+### E2E Kaufpfad lokal
+
+`npm run test:e2e:kaufpfad` kauft auf einem lokalen Fork von Sepolia ein
+ETH-Listing über die echte Oberfläche (Wallet verbinden, „Buy Now", „Confirm
+Purchase"). Der Lauf braucht weder Sepolia-ETH noch einen privaten Schlüssel
+noch MongoDB und sendet nichts an das echte Sepolia. Er gehört nicht zu
+`npm run check`.
+
+**Einmalig einrichten**
+
+1. [Foundry](https://getfoundry.sh) installieren (`foundryup`, unter Windows in
+   Git Bash). Gebraucht wird nur `anvil`, die geprüfte Version steht in
+   `state/tooling.md`.
+2. `anvil` muss im `PATH` des Terminals liegen, aus dem der Test startet.
+   Unter Windows ist das der Ordner `.foundry\bin` im Benutzerverzeichnis.
+   Kontrolle: `anvil --version`.
+3. Falls Chromium für Playwright fehlt: `npx playwright install chromium`.
+
+**Umgebungsvariable**
+
+| Variable | Pflicht | Bedeutung |
+|---|---|---|
+| `E2E_FORK_RPC_URL` | nein | Sepolia-RPC, von dem geforkt wird. Er muss den State des gepinnten Blocks noch liefern. Ohne Angabe gilt der öffentliche Standard aus `tests/e2e/kaufpfad/fork-config.ts`. |
+
+Die URL enthält meist einen API-Schlüssel: in der Shell oder als
+Benutzervariable setzen, nie ins Repo schreiben. `.env.local` wird dafür nicht
+gelesen. Alle anderen Werte (App auf Port 3100, anvil auf Port 8646) setzt die
+Suite selbst.
+
+**Wenn der Lauf scheitert**
+
+- `anvil` wird nicht gefunden oder der Fork startet nicht: `PATH` und
+  `E2E_FORK_RPC_URL` prüfen.
+- „Unerwartete /api/**-Aufrufe ohne geprüfte Fixture": Die App ruft eine neue
+  API auf. Antwortform in der echten Route nachlesen und in
+  `tests/e2e/kaufpfad/fixtures.ts` ergänzen.
+- Screenshots, Videos und Report liegen im Temp-Ordner unter
+  `kaufpfad-playwright`, nicht im Repo.
+
+Die Suite prüft die Content Security Policy der App nicht: Sie ist im
+Testbrowser aufgehoben, weil sie anvil über `http` blockieren würde.
+
 ---
 
 ## 🎨 Code Style Guide
