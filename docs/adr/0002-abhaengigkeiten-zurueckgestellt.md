@@ -248,3 +248,70 @@ dem gemeinsamen vitest-4-Stand aus #43).
 `[Fakt]` Messung danach: `npm audit` gesamt 0 critical (vorher 2, beide dev),
 `npm audit --omit=dev` 44 Befunde (23 high, 0 critical), vorher 46 (24 high).
 `npm run check` und `npm run build` Exit 0.
+
+---
+
+## Nachtrag, 14.12.2026 — Revisionsbedingung erneut eingetreten: `mongodb` 6 → 7
+
+**Anlass.** `[Fakt]` Seit 12.12.2026 ist der CI-Schritt „Dependency audit"
+auf `main` und auf PR #58 rot. Ursache ist **ein** kritischer Befund im
+Produktionsbaum, `mongodb` 6.21.0 (GHSA-qmhq-mh7j-xr7c: die SRV-Auflösung
+prüft die zurückgelieferten Hosts nicht ausreichend, Datenbankverkehr kann
+an eine fremde Domain umgeleitet werden; verwundbar `>=3.3.3 <7.8.0`).
+Dazu kommen GHSA-77w5-j825-v4qm (high, `>=6.11.0 <6.22.0`) und
+GHSA-c5cf-gf4q-92vj (moderate, `>=6.7.0 <7.9.0`). Wie am 29.10.2026 hat
+sich die Lage ohne Änderung am Lockfile verschoben. Damit ist die erste
+Revisionsbedingung dieser ADR erneut erfüllt.
+
+`[Schlussfolgerung]` Anders als bei `next` im Oktober gibt es hier **keinen**
+Patch innerhalb der deklarierten Hauptversion: für den kritischen Befund
+existiert kein 6.x-Fix. Die kleinste Version, die alle drei Befunde behebt,
+ist 7.9.0. Der Sprung ist also ein Hauptversionssprung und von Niklas am
+14.12.2026 freigegeben.
+
+`[Fakt]` Relevanz für dieses Repo: `src/lib/mongodb.ts` verbindet über
+`MONGODB_URI` im Format `mongodb+srv://` (siehe
+`docs/environment/ENV_VARIABLES.md`), also genau über den Pfad des
+kritischen Befunds.
+
+**Was getan wurde.** `[Fakt]` `mongodb` `^6.19.0` → `^7.9.0` (Dependabot
+PR #57). Lockfile: `mongodb` 7.9.0, `bson` 7.3.4,
+`mongodb-connection-string-url` 7.0.3. Keine Overrides, kein weiteres
+Paket.
+
+**Bruchstellen von Treiber 7, gegen die Nutzung im Repo geprüft.**
+`[Fakt]` Abgeglichen mit dem offiziellen Upgrade-Leitfaden
+(mongodb.com/docs/drivers/node/current/reference/upgrade/):
+
+- Node 16/18 entfallen, `engines` des Treibers `>=20.19.0`. `[Fakt, entlastend]`
+  `.nvmrc` 20.19.0, `package.json` `engines` `>=20.19.0`, CI Node 20,
+  Dockerfile `node:22`, `nixpacks.toml` `nodejs_20`.
+- Server ab 4.4 (seit Treiber 7.6). `[Annahme]` Atlas-Cluster liegt darüber.
+- Entfernt: `useNewUrlParser`, `useUnifiedTopology`, `autoIndexId`,
+  `FindOptions<T>`-Generic, `beta`-Namespace, Cursor-`transform`,
+  `MONGODB-CR`, URI-Credentials für `MONGODB-AWS`, `ClientSession.transaction`,
+  `CancellationToken` u. a. `[Fakt, entlastend]` Keine Fundstelle in
+  `src/` oder `scripts/` (grep, 14.12.2026). `tsc` deckt `src/` ab;
+  `scripts/` ist in `tsconfig.json` ausgeschlossen und wurde nur per grep
+  geprüft — dort wird nur `MongoClient`/`ObjectId` in Grundform genutzt.
+- Cursor-Standard `batchSize: 1000` entfällt. `[Schlussfolgerung]` Betrifft
+  nur die Paketgröße beim Nachladen großer Cursor, nicht das Ergebnis.
+- `MongoClientOptions` in `src/lib/mongodb.ts` (`retryWrites`, `retryReads`,
+  Pool-Größen, Timeouts) bestehen in 7.x unverändert. `[Fakt]` `tsc` grün.
+
+**Messung.** `[Fakt]` `npm run check` Exit 0 (480 Tests). CI-Job `check`
+auf PR #57 grün (enthält Audit und Build).
+`npm audit --omit=dev`: vorher 48 Befunde (1 critical, 23 high,
+24 moderate), danach 47 (0 critical, 23 high, 24 moderate).
+
+**Grenze des Nachweises.** `[Fakt]` Die Unit-Tests nutzen eine
+Fake-Collection (`src/lib/db/__fixtures__/fake-mongo-collection.ts`) und
+berühren den echten Treiber nicht. Grüne Tests belegen hier Typen und
+Logik, nicht Verbindung und Wire-Protokoll. Den Verbindungsnachweis
+liefert ein Smoke-Test gegen die echte Datenbank über `mongodb+srv://`
+(vor dem Merge lokal, nach dem Deployment über Worker-Start und eine
+lesende API-Route).
+
+**Was ausdrücklich nicht getan wurde.** Kein `npm audit fix`, kein Bump
+von `next`, `wagmi`, `viem`; der Schwellwert `critical` bleibt. Die
+Zurückstellung des Sammelbumps gilt unverändert.
