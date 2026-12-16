@@ -274,7 +274,7 @@ noch MongoDB und sendet nichts an das echte Sepolia. Er gehört nicht zu
 
 | Variable | Pflicht | Bedeutung |
 |---|---|---|
-| `E2E_FORK_RPC_URL` | nein | Sepolia-RPC, von dem geforkt wird. Er muss den State des gepinnten Blocks noch liefern. Ohne Angabe gilt der öffentliche Standard aus `tests/e2e/kaufpfad/fork-config.ts`. |
+| `E2E_FORK_RPC_URL` | praktisch ja | Sepolia-RPC, von dem geforkt wird. Er muss den State des gepinnten Blocks noch liefern (Archivzugriff). Ohne Angabe gilt der öffentliche Standard aus `tests/e2e/kaufpfad/fork-config.ts`; der lehnt Archivabfragen ab (HTTP 403, 14.12.2026), der Fork startet damit nicht. |
 
 Die URL enthält meist einen API-Schlüssel: in der Shell oder als
 Benutzervariable setzen, nie ins Repo schreiben. `.env.local` wird dafür nicht
@@ -288,8 +288,22 @@ Suite selbst.
 - „Unerwartete /api/**-Aufrufe ohne geprüfte Fixture": Die App ruft eine neue
   API auf. Antwortform in der echten Route nachlesen und in
   `tests/e2e/kaufpfad/fixtures.ts` ergänzen.
+- „Anfragen an fremde Hosts außerhalb von ALLOWED_FOREIGN_HOSTS": Die App
+  fragt einen neuen fremden Host an. Prüfen, wer ihn aufruft; ist er für den
+  Kaufpfad nötig, in `tests/e2e/kaufpfad/network-boundary.ts` mit Begründung
+  und fester Antwort eintragen.
 - Screenshots, Videos und Report liegen im Temp-Ordner unter
   `kaufpfad-playwright`, nicht im Repo.
+
+**In der CI**
+
+Der Job `e2e-kaufpfad` in `.github/workflows/ci.yml` fährt dieselbe Suite bei
+jedem Pull Request, parallel zu `check`. Er liest `E2E_FORK_RPC_URL` aus dem
+gleichnamigen Repo-Secret, für Dependabot-PRs aus dem Dependabot-Secret
+(Secrets legt ein Admin an). Fehlt das Secret, meldet sich der Job mit einer
+Warnung als übersprungen. Nachholen: Actions → CI → „Run workflow" auf dem
+Branch. Den Fork-Zustand hält `actions/cache` zwischen Läufen. Bei einem Fehler
+hängt der Playwright-Report als Artefakt `e2e-kaufpfad-report` am Lauf.
 
 Die Suite prüft die Content Security Policy der App nicht: Sie ist im
 Testbrowser aufgehoben, weil sie anvil über `http` blockieren würde.

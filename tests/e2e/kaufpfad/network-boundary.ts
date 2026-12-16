@@ -1,12 +1,15 @@
 /**
  * Netzwerkgrenze für die Kaufpfad-Suite (Vertrag 1, Scope 4; V2 der Spec).
  *
- * Erlaubt sind nur: die App selbst (`WEB_BASE_URL`) und die lokale Kette
- * (`ANVIL_RPC_URL`, von der In-Page-Testwallet und von wagmis eigenem
- * RPC-Transport aus erreicht). Jeder andere Host bekommt eine 403-Antwort,
- * deren Body den Hostnamen nennt (V2) — ein `route.abort()` würde zwar auch
- * blockieren, aber in `fetch()`-Aufrufern wie `CurrencyContext` als
- * Netzwerkfehler ankommen statt als prüfbare Antwort.
+ * Durchgelassen werden nur: die App selbst (`WEB_BASE_URL`) und die lokale
+ * Kette (`ANVIL_RPC_URL`, von der In-Page-Testwallet und von wagmis eigenem
+ * RPC-Transport aus erreicht). Fremde Hosts in `ALLOWED_FOREIGN_HOSTS` bekommen
+ * eine feste Fixture-Antwort, jeder Eintrag mit Begründung. Jeder andere Host
+ * bekommt eine 403-Antwort, deren Body den Hostnamen nennt, und landet in
+ * `blockedHosts`: Die Spec lässt den Test dann in `afterEach` mit dem Host
+ * scheitern (V2 streng, Vertrag 2). Ein `route.abort()` würde zwar auch
+ * blockieren, aber in `fetch()`-Aufrufern als Netzwerkfehler ankommen statt
+ * als prüfbare Antwort.
  *
  * **Jede** gleichherkünftige `/api/**`-Anfrage bekommt eine Stub-Antwort,
  * keine erreicht die echte Route: Die Testumgebung hat kein MongoDB
@@ -35,6 +38,12 @@ export interface NetworkBoundaryCalls {
   updateOwnerCalled: boolean;
   unexpectedApiPaths: Set<string>;
   /**
+   * Fremde Hosts (HTTP und WebSocket), die geblockt wurden. Nicht leer am
+   * Testende heißt: Die App hat etwas außerhalb der Testgrenze angefragt, das
+   * in keiner geprüften Liste steht (V2 streng, Vertrag 2).
+   */
+  blockedHosts: Set<string>;
+  /**
    * Gibt die zurückgehaltene Antwort auf `/api/marketplace/sync` frei. Die App
    * leitet direkt nach den Nachlauf-Aufrufen auf `/wallet` weiter; mit sofort
    * antwortenden Stubs wäre das Erfolgsmodal weg, bevor der Test es sieht.
@@ -45,6 +54,58 @@ export interface NetworkBoundaryCalls {
 export interface NetworkBoundaryOptions {
   detailFixture: () => unknown;
 }
+
+interface ForeignHostFixture {
+  /** Warum die App diesen Host anfragt und warum eine feste Antwort genügt. */
+  reason: string;
+  respond: (url: URL, postData: string | null) => { status: number; body: string };
+}
+
+/**
+ * Antwort für die JSON-RPC-Transporte fremder Chains: ein Fehler, den viem
+ * nicht wiederholt (-32002 „resource unavailable"; -32603 und HTTP 403 würden
+ * Retries auslösen). Echo der `id`, auch für Batch-Anfragen.
+ */
+function jsonRpcUnavailable(_url: URL, postData: string | null): { status: number; body: string } {
+  const error = { code: -32002, message: 'No RPC for this chain in the purchase path test (fixture)' };
+  const parsed: unknown = postData ? JSON.parse(postData) : null;
+  const ids = (Array.isArray(parsed) ? parsed : [parsed]).map((entry) =>
+    entry && typeof entry === 'object' && 'id' in entry ? (entry as { id: unknown }).id : null,
+  );
+  const responses = ids.map((id) => ({ jsonrpc: '2.0', id, error }));
+  return { status: 200, body: JSON.stringify(Array.isArray(parsed) ? responses : responses[0]) };
+}
+
+/**
+ * Fremde Hosts, die die App beim Kaufpfad anfragt und die eine feste Antwort
+ * bekommen statt 403. Ermittelt aus einem echten Lauf der Suite (16.12.2026,
+ * alle Tests), nicht geraten. Ein Host, der hier fehlt, lässt den Test
+ * scheitern; ein neuer Eintrag braucht eine Begründung.
+ */
+export const ALLOWED_FOREIGN_HOSTS: Readonly<Record<string, ForeignHostFixture>> = {
+  'api.coinbase.com': {
+    reason:
+      'CurrencyContext lädt den ETH-Kurs für die USD-Anzeige (exchange-rates?currency=ETH). ' +
+      'Fester Kurs, damit die Anzeige nicht vom Tageskurs abhängt.',
+    respond: () => ({
+      status: 200,
+      body: JSON.stringify({ data: { currency: 'ETH', rates: { USD: '3500.00' } } }),
+    }),
+  },
+  'eth.llamarpc.com': {
+    reason:
+      'wagmi-Transport für Mainnet (src/config/wagmi.ts): RainbowKit fragt nach dem Verbinden ' +
+      'den ENS-Namen der Adresse auf Mainnet ab. Ohne Mainnet im Test gibt es keinen Namen, ' +
+      'die Navigation zeigt die gekürzte Adresse (V5).',
+    respond: jsonRpcUnavailable,
+  },
+  'polygon.llamarpc.com': {
+    reason:
+      'wagmi-Transport für Polygon: Nur in V9 (Wallet auf Polygon) fragt die App dort den ' +
+      'Kontostand ab. Der Test prüft nur, dass nichts gesendet wird.',
+    respond: jsonRpcUnavailable,
+  },
+};
 
 function isAllowedHost(url: URL): boolean {
   const appUrl = new URL(WEB_BASE_URL);
@@ -85,13 +146,22 @@ export async function installNetworkBoundary(
     marketplaceSyncCalled: false,
     updateOwnerCalled: false,
     unexpectedApiPaths: new Set(),
+    blockedHosts: new Set(),
   };
 
   await page.route('**/*', async (route: Route) => {
     const request = route.request();
     const url = new URL(request.url());
 
+    const foreignFixture = ALLOWED_FOREIGN_HOSTS[url.host];
+    if (!isAllowedHost(url) && foreignFixture) {
+      const { status, body } = foreignFixture.respond(url, request.postData());
+      await route.fulfill({ status, contentType: 'application/json', body });
+      return;
+    }
+
     if (!isAllowedHost(url)) {
+      calls.blockedHosts.add(url.host);
       await route.fulfill({
         status: 403,
         contentType: 'application/json',
@@ -168,6 +238,7 @@ export async function installNetworkBoundary(
   await page.routeWebSocket(
     (url) => !isAllowedHost(url),
     (socket) => {
+      calls.blockedHosts.add(new URL(socket.url()).host);
       void socket.close({ code: 1008, reason: `Blocked foreign host: ${new URL(socket.url()).host}` });
     },
   );

@@ -217,5 +217,16 @@ sie wieder gelten, sobald sich der Ablageort ändert.
   Neue Schriften oder Gewichte dort ablegen (Herkunft/Lizenz:
   `src/app/fonts/README.md`), nie wieder `next/font/google` einführen.
 
+- Symptom: `npm run check` scheitert in `src/lib/init-services.test.ts`,
+  Test „startet über zwei getrennte Modulinstanzen hinweg nur einmal", mit
+  `Test timed out in 5000ms`. Beobachtet zweimal ohne Code- oder
+  Config-Änderung am Test: 14.12.2026 und 16.12.2026 (16.12. direkt nach
+  einem Branch-Wechsel, Windows-Host), die Wiederholung war jeweils grün.
+- Ursache: nicht belegt. [Annahme] Last beim ersten Lauf nach einem Wechsel
+  (Transform-Cache kalt), nicht bewiesen.
+- Was tun: einmal wiederholen. Scheitert er ein zweites Mal hintereinander,
+  ist es kein Wackler mehr: Lauf mit `npx vitest run src/lib/init-services.test.ts`
+  einzeln wiederholen und Uhrzeit, Branch und parallele Last festhalten.
+
 - Projektspezifische Fallen hier ergänzen, sobald sie zweimal aufgetreten
   sind. Eine einmalige Beobachtung ist noch kein Muster.
