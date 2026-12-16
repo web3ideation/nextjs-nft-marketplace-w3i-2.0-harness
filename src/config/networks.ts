@@ -71,6 +71,53 @@ export function requireMarketplaceAddress(chainId: number): `0x${string}` {
     return address;
 }
 
+/** Thrown when a token, approval target or swap is not available on the wallet's chain. */
+export class NetworkUnavailableError extends Error {
+    constructor(
+        public readonly chainId: number,
+        public readonly target: string
+    ) {
+        super(`${target} not available on this network — switch your wallet to Sepolia`);
+        this.name = 'NetworkUnavailableError';
+    }
+}
+
+/**
+ * Address to send a token transaction to (WETH, ERC20 token, approval target).
+ * As with requireMarketplaceAddress(), the caller must pass the same chainId to wagmi.
+ *
+ * @throws NetworkUnavailableError if the address is missing, invalid or the zero address.
+ */
+export function requireTargetAddress(chainId: number, address: string | undefined, target: string): `0x${string}` {
+    if (!address || !isAddress(address, { strict: false }) || address === zeroAddress) {
+        throw new NetworkUnavailableError(chainId, target);
+    }
+
+    return address;
+}
+
+/**
+ * Chain for a transaction the app prepared itself (1inch swap and approval):
+ * only chains with a deployed marketplace. A swap elsewhere would cost the user
+ * money for a purchase the marketplace guard then refuses.
+ *
+ * @throws NetworkUnavailableError for any other chain, including the Mainnet placeholder.
+ */
+export function requireMarketplaceChain(chainId: number): number {
+    try {
+        requireMarketplaceAddress(chainId);
+    } catch {
+        throw new NetworkUnavailableError(chainId, 'Swap');
+    }
+
+    return chainId;
+}
+
+/** Errors whose message tells the user to switch networks and should be shown as is. */
+export function isNetworkGuardError(error: unknown): error is Error {
+    return error instanceof NetworkUnavailableError || error instanceof MarketplaceUnavailableError;
+}
+
 /**
  * Get multisig wallet address for a specific chain
  */

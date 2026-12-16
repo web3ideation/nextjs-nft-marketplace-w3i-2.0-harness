@@ -15,16 +15,18 @@ import { useRouter } from 'next/navigation';
 import { formatUnits, parseUnits } from 'viem';
 import { useMarketplaceFees, useMarketplaceContracts } from '@/hooks/marketplace';
 import { useOneInchApproval, useOneInchQuote, useOneInchSwap } from '@/hooks/integrations';
+import { useSendPreparedTransaction, type PreparedTransaction } from '@/hooks/integrations/useSendPreparedTransaction';
 import { useTransactionService } from '@/services/blockchain';
 import { useMarketplaceItems } from '@/contexts/marketplace-items';
 import { useWalletNFTs } from '@/contexts/wallet-nfts';
 import { useWETH } from '@/hooks/tokens';
 import { useERC20 } from '@/hooks/tokens/useERC20';
+import { isNetworkGuardError } from '@/config/networks';
 import { getAvailableTokens, getCurrencySymbolByAddress, getTokenDecimalsByAddress, getWETHAddress, isNativeETH, ZERO_ADDRESS } from '@/config/tokens';
 import { BaseModal } from '@/components/core/Modal';
 import { LoadingState } from '@/components/core/Loading';
 import OptimizedNFTImage from '@/components/nft/OptimizedNFTImage';
-import { useChainId, usePublicClient, useSendTransaction, useWaitForTransactionReceipt } from 'wagmi';
+import { useChainId, usePublicClient, useWaitForTransactionReceipt } from 'wagmi';
 import { devLog } from '@/utils';
 
 interface BuyNowModalProps {
@@ -81,6 +83,8 @@ function BuyNowModal({
     const [swapExecutionHash, setSwapExecutionHash] = useState<`0x${string}` | null>(null);
     const [swapExecutionError, setSwapExecutionError] = useState<string | null>(null);
     const [isApprovingSwapSource, setIsApprovingSwapSource] = useState(false);
+    // Chain the prepared swap was built for; it is sent on this chain only.
+    const [preparedSwapChainId, setPreparedSwapChainId] = useState<number | null>(null);
 
     // Hooks
     const router = useRouter();
@@ -90,7 +94,7 @@ function BuyNowModal({
     const chainId = useChainId();
     const publicClient = usePublicClient();
     const { prepareSwap, loading: isPreparingSwap, error: swapPreparationError, result: preparedSwapResult, reset: resetPreparedSwap } = useOneInchSwap();
-    const { sendTransactionAsync, isPending: isSendingSwapTx } = useSendTransaction();
+    const { sendPreparedTransaction, isPending: isSendingSwapTx } = useSendPreparedTransaction();
     const {
         isLoading: isSwapReceiptLoading,
         isSuccess: isSwapConfirmed,
@@ -372,45 +376,30 @@ function BuyNowModal({
         };
     }, [currency, buyer, swapSourceToken, swapSourceAmount, swapSourceDecimals, swapSlippage]);
 
-    const executePreparedSwapTx = useCallback(async (tx: { to: string; data: string; value: string }) => {
-        const to = tx.to;
-        const data = tx.data;
-
-        if (!/^0x[a-fA-F0-9]{40}$/.test(to)) {
-            throw new Error('Invalid router address in prepared transaction');
-        }
-
-        if (!/^0x[a-fA-F0-9]+$/.test(data)) {
-            throw new Error('Invalid transaction data in prepared transaction');
-        }
-
-        const hash = await sendTransactionAsync({
-            to: to as `0x${string}`,
-            data: data as `0x${string}`,
-            value: BigInt(tx.value || '0'),
-        });
+    const executePreparedSwapTx = useCallback(async (tx: PreparedTransaction, preparedChainId: number) => {
+        const hash = await sendPreparedTransaction(tx, preparedChainId);
 
         setSwapExecutionHash(hash);
         devLog.info('✅ 1inch swap tx submitted:', hash);
         return hash;
-    }, [sendTransactionAsync]);
+    }, [sendPreparedTransaction]);
 
     const handleExecutePreparedSwap = useCallback(async () => {
         try {
-            if (!preparedSwapResult?.tx) {
+            if (!preparedSwapResult?.tx || preparedSwapChainId === null) {
                 setSwapExecutionError('Prepare a swap transaction first');
                 return;
             }
 
             setSwapExecutionError(null);
             setErrorMessage(null);
-            await executePreparedSwapTx(preparedSwapResult.tx);
+            await executePreparedSwapTx(preparedSwapResult.tx, preparedSwapChainId);
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to execute prepared swap transaction';
             setSwapExecutionError(message);
             devLog.error('❌ 1inch swap tx execution failed:', error);
         }
-    }, [preparedSwapResult, executePreparedSwapTx]);
+    }, [preparedSwapResult, preparedSwapChainId, executePreparedSwapTx]);
 
     const handlePrepareSwap = useCallback(async () => {
         try {
@@ -418,7 +407,7 @@ function BuyNowModal({
 
             setErrorMessage(null);
 
-            return await prepareSwap({
+            const tx = await prepareSwap({
                 chainId,
                 src,
                 dst,
@@ -430,6 +419,8 @@ function BuyNowModal({
                 disableEstimate: false,
                 allowPartialFill: false,
             });
+            setPreparedSwapChainId(chainId);
+            return { tx, chainId };
         } catch (error) {
             setErrorMessage(error instanceof Error ? error.message : 'Failed to prepare 1inch swap');
             return null;
@@ -445,11 +436,8 @@ function BuyNowModal({
             setErrorMessage(null);
 
             const approvalTx = await prepareApproveTransaction(requiredSwapSourceAmountInBaseUnits);
-            const hash = await sendTransactionAsync({
-                to: approvalTx.to as `0x${string}`,
-                data: approvalTx.data as `0x${string}`,
-                value: BigInt(approvalTx.value || '0'),
-            });
+            // prepareApproveTransaction() built it for this render's chainId.
+            const hash = await sendPreparedTransaction(approvalTx, chainId);
 
             const receipt = await publicClient?.waitForTransactionReceipt({ hash });
             if (!receipt || receipt.status !== 'success') {
@@ -470,7 +458,8 @@ function BuyNowModal({
         isSwapNeeded,
         prepareApproveTransaction,
         requiredSwapSourceAmountInBaseUnits,
-        sendTransactionAsync,
+        sendPreparedTransaction,
+        chainId,
         publicClient,
         refreshSwapSourceApproval,
         refetchSwapSourceErc20Balance,
@@ -488,10 +477,10 @@ function BuyNowModal({
             setSwapExecutionError(null);
             setErrorMessage(null);
 
-            const preparedTx = await handlePrepareSwap();
-            if (!preparedTx) return;
+            const prepared = await handlePrepareSwap();
+            if (!prepared) return;
 
-            await executePreparedSwapTx(preparedTx);
+            await executePreparedSwapTx(prepared.tx, prepared.chainId);
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to run guided swap flow';
             setSwapExecutionError(message);
@@ -534,7 +523,7 @@ function BuyNowModal({
             await wrap(priceAmount);
         } catch (error) {
             devLog.error('❌ ETH wrapping failed:', error);
-            setErrorMessage('Failed to wrap ETH. Please try again.');
+            setErrorMessage(isNetworkGuardError(error) ? error.message : 'Failed to wrap ETH. Please try again.');
         }
     }, [priceAmount, wrap]);
 
@@ -548,7 +537,7 @@ function BuyNowModal({
             await approveToken(priceAmount);
         } catch (error) {
             devLog.error('❌ WETH approval failed:', error);
-            setErrorMessage('Token approval failed. Please try again.');
+            setErrorMessage(isNetworkGuardError(error) ? error.message : 'Token approval failed. Please try again.');
         }
     }, [approve, approveToken, isWETH, priceAmount]);
 

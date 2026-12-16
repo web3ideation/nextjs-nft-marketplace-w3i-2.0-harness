@@ -8,7 +8,8 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { useAccount, useChainId, usePublicClient, useSendTransaction } from 'wagmi';
+import { useAccount, useChainId, usePublicClient } from 'wagmi';
+import { useSendPreparedTransaction } from '@/hooks/integrations/useSendPreparedTransaction';
 import { useCart } from '@/contexts';
 import { formatUnits, parseUnits } from 'viem';
 import Link from 'next/link';
@@ -81,7 +82,7 @@ export function CartPage() {
     const { marketplaceAddress } = useMarketplaceContracts();
     const { innovationFeePercentage } = useMarketplaceFees({ marketplaceAddress });
     const txService = useTransactionService();
-    const { sendTransactionAsync, isPending: isSigningSwapTx } = useSendTransaction();
+    const { sendPreparedTransaction, isPending: isSigningSwapTx } = useSendPreparedTransaction();
     const [isProcessing, setIsProcessing] = useState(false);
     const [enrichedItems, setEnrichedItems] = useState<EnrichedCartItem[]>([]);
     const [erc1155PurchaseQuantities, setErc1155PurchaseQuantities] = useState<Record<string, string>>({});
@@ -707,8 +708,10 @@ export function CartPage() {
         const sourceTokenAddress = swapSourceTokenBySymbol[entry.symbol] || ZERO_ADDRESS;
         const sourceAmount = swapSourceAmountBySymbol[entry.symbol] || '0';
         const slippage = swapSlippageBySymbol[entry.symbol] || '1';
-        const sourceDecimals = getTokenDecimalsByAddress(chainId || 11155111, sourceTokenAddress);
-        const sourceSymbol = getCurrencySymbolByAddress(chainId || 11155111, sourceTokenAddress);
+        // Every 1inch call below is prepared for this chain, and sent on it only.
+        const swapChainId = chainId || 11155111;
+        const sourceDecimals = getTokenDecimalsByAddress(swapChainId, sourceTokenAddress);
+        const sourceSymbol = getCurrencySymbolByAddress(swapChainId, sourceTokenAddress);
 
         try {
             setActiveSwapSymbol(entry.symbol);
@@ -735,7 +738,7 @@ export function CartPage() {
 
             if (!isNativeETH(sourceTokenAddress)) {
                 const allowanceParams = new URLSearchParams({
-                    chainId: String(chainId || 11155111),
+                    chainId: String(swapChainId),
                     tokenAddress: sourceTokenAddress,
                     walletAddress: address,
                 });
@@ -760,7 +763,7 @@ export function CartPage() {
                     }));
 
                     const approveParams = new URLSearchParams({
-                        chainId: String(chainId || 11155111),
+                        chainId: String(swapChainId),
                         tokenAddress: sourceTokenAddress,
                         amount: sourceAmountBaseUnits,
                     });
@@ -776,11 +779,7 @@ export function CartPage() {
                     }
 
                     const approveTx = approveJson.data.transaction as { to: string; data: string; value: string };
-                    const approveHash = await sendTransactionAsync({
-                        to: approveTx.to as `0x${string}`,
-                        data: approveTx.data as `0x${string}`,
-                        value: BigInt(approveTx.value || '0'),
-                    });
+                    const approveHash = await sendPreparedTransaction(approveTx, swapChainId);
 
                     const approveReceipt = await publicClient.waitForTransactionReceipt({ hash: approveHash });
                     if (!approveReceipt || approveReceipt.status !== 'success') {
@@ -793,7 +792,7 @@ export function CartPage() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    chainId: chainId || 11155111,
+                    chainId: swapChainId,
                     src: sourceTokenAddress,
                     dst: entry.currencyAddress,
                     amount: sourceAmountBaseUnits,
@@ -818,11 +817,7 @@ export function CartPage() {
                 [entry.symbol]: { state: 'processing', message: 'Sign transaction in wallet...' },
             }));
 
-            const hash = await sendTransactionAsync({
-                to: tx.to as `0x${string}`,
-                data: tx.data as `0x${string}`,
-                value: BigInt(tx.value || '0'),
-            });
+            const hash = await sendPreparedTransaction(tx, swapChainId);
 
             setSwapStatusBySymbol((prev) => ({
                 ...prev,

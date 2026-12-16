@@ -12,9 +12,10 @@
 'use client';
 
 import { useState } from 'react';
-import { useAccount, useReadContract, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
+import { useAccount, useChainId, useReadContract, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
 import { parseUnits, formatUnits } from 'viem';
 import { WETH_ABI } from '@/config/abis/weth'; // ERC20 standard ABI
+import { requireTargetAddress } from '@/config/networks';
 
 interface UseERC20Params {
     tokenAddress?: `0x${string}`;
@@ -24,6 +25,7 @@ interface UseERC20Params {
 
 export function useERC20({ tokenAddress, spenderAddress, decimals = 18 }: UseERC20Params = {}) {
     const { address: userAddress } = useAccount();
+    const chainId = useChainId();
     const [error, setError] = useState<string | null>(null);
 
     // Read token balance
@@ -46,7 +48,7 @@ export function useERC20({ tokenAddress, spenderAddress, decimals = 18 }: UseERC
 
     // Write contract
     const { 
-        writeContract: approveToken, 
+        writeContractAsync: approveToken,
         data: approveHash, 
         isPending: isApproving 
     } = useWriteContract();
@@ -58,25 +60,24 @@ export function useERC20({ tokenAddress, spenderAddress, decimals = 18 }: UseERC
 
     /**
      * Approve token for spender
+     * @throws NetworkUnavailableError if token or spender is missing or the zero address
      */
     const approve = async (amount?: string) => {
-        if (!tokenAddress || !spenderAddress) {
-            setError('Token or spender not available');
-            return;
-        }
-
         try {
             setError(null);
+            const address = requireTargetAddress(chainId, tokenAddress, 'Token');
+            const spender = requireTargetAddress(chainId, spenderAddress, 'Approval target');
             // Default: approve max uint256 for unlimited approval
             const amountWei = amount 
                 ? parseUnits(amount, decimals)
                 : BigInt('0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff');
 
             await approveToken({
-                address: tokenAddress,
+                address,
+                chainId,
                 abi: WETH_ABI,
                 functionName: 'approve',
-                args: [spenderAddress, amountWei]
+                args: [spender, amountWei]
             });
         } catch (err: any) {
             setError(err.message || 'Failed to approve token');
