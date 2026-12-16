@@ -2,8 +2,9 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import { getAddress, isAddress } from 'viem';
-import { useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
+import { useChainId, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
 import { BUYER_WHITELIST_FACET_ABI } from '@/config/abis/buyer-whitelist-facet';
+import { requireMarketplaceAddress } from '@/config/networks';
 
 interface BuyerWhitelistResult {
     isLoading: boolean;
@@ -15,7 +16,8 @@ interface BuyerWhitelistResult {
     removeBuyers: (listingId: string, buyers: string[]) => Promise<`0x${string}`>;
 }
 
-export function useBuyerWhitelist(marketplaceAddress: `0x${string}`): BuyerWhitelistResult {
+export function useBuyerWhitelist(): BuyerWhitelistResult {
+    const chainId = useChainId();
     const [isLoading, setIsLoading] = useState(false);
     const [pendingHash, setPendingHash] = useState<`0x${string}` | undefined>();
     const { writeContractAsync, error: writeError } = useWriteContract();
@@ -56,7 +58,8 @@ export function useBuyerWhitelist(marketplaceAddress: `0x${string}`): BuyerWhite
         try {
             setIsLoading(true);
             const hash = await writeContractAsync({
-                address: marketplaceAddress,
+                address: requireMarketplaceAddress(chainId),
+                chainId,
                 abi: BUYER_WHITELIST_FACET_ABI,
                 functionName: 'addBuyerWhitelistAddresses',
                 args: [BigInt(listingId), normalized]
@@ -66,7 +69,7 @@ export function useBuyerWhitelist(marketplaceAddress: `0x${string}`): BuyerWhite
         } finally {
             setIsLoading(false);
         }
-    }, [marketplaceAddress, normalizeAddresses, writeContractAsync]);
+    }, [chainId, normalizeAddresses, writeContractAsync]);
 
     const removeBuyers = useCallback(async (listingId: string, buyers: string[]) => {
         if (!listingId) {
@@ -80,7 +83,8 @@ export function useBuyerWhitelist(marketplaceAddress: `0x${string}`): BuyerWhite
         try {
             setIsLoading(true);
             const hash = await writeContractAsync({
-                address: marketplaceAddress,
+                address: requireMarketplaceAddress(chainId),
+                chainId,
                 abi: BUYER_WHITELIST_FACET_ABI,
                 functionName: 'removeBuyerWhitelistAddresses',
                 args: [BigInt(listingId), normalized]
@@ -90,7 +94,7 @@ export function useBuyerWhitelist(marketplaceAddress: `0x${string}`): BuyerWhite
         } finally {
             setIsLoading(false);
         }
-    }, [marketplaceAddress, normalizeAddresses, writeContractAsync]);
+    }, [chainId, normalizeAddresses, writeContractAsync]);
 
     return {
         isLoading,

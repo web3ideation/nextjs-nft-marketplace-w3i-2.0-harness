@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { useWriteContract, useWaitForTransactionReceipt, usePublicClient, useChainId } from 'wagmi';
 import { parseUnits } from 'viem';
 import { IDEATION_MARKET_FACET_ABI } from '@/config/abis/ideation-market-facet';
+import { requireMarketplaceAddress } from '@/config/networks';
 import { getTokenDecimalsByAddress, ZERO_ADDRESS } from '@/config/tokens';
 import { devLog } from '@/utils';
 
@@ -24,7 +25,7 @@ interface PurchaseListingParams {
   onProgress?: (step: 'preparing' | 'signing' | 'pending' | 'success', txHash?: string) => void; // Progress callback with optional hash
 }
 
-export function useMarketplacePurchase(marketplaceAddress: string) {
+export function useMarketplacePurchase() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedHash, setSubmittedHash] = useState<`0x${string}` | undefined>(undefined);
@@ -73,6 +74,8 @@ export function useMarketplacePurchase(marketplaceAddress: string) {
 
       onProgress?.('preparing');
 
+      const targetAddress = requireMarketplaceAddress(chainId);
+
       const isSwap = expectedDesiredTokenAddress !== ZERO_ADDRESS;
       const isNative = expectedCurrency === ZERO_ADDRESS;
 
@@ -97,7 +100,8 @@ export function useMarketplacePurchase(marketplaceAddress: string) {
 
       // Use writeContractAsync which returns the transaction hash directly
       const hash = await writeContractAsync({
-        address: marketplaceAddress as `0x${string}`,
+        address: targetAddress,
+        chainId,
         abi: IDEATION_MARKET_FACET_ABI,
         functionName: 'purchaseListing',
         args: [

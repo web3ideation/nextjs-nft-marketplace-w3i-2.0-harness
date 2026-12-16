@@ -2,7 +2,7 @@
  * Kaufpfad E2E (Vertrag 1, `state/tasks/e2e-kaufpfad-1-pruefstand.md`).
  * V1 und V4 sind Eigenschaften des Laufs selbst (Fork-Fixture, dreimal
  * hintereinander grün) und stehen im Kurzbericht, nicht als eigener Test
- * hier. V2, V5, V6, V7 unten.
+ * hier. V2, V5, V6, V7, V9 unten.
  */
 
 import { test, expect } from '@playwright/test';
@@ -18,7 +18,7 @@ import {
   type FixtureState,
 } from './fork-config';
 import { rpcCall } from './anvil-rpc';
-import { buildTestWalletInitScript } from './test-provider';
+import { buildTestWalletInitScript, type SentTransaction, type TestWalletControls } from './test-provider';
 import { installNetworkBoundary, type NetworkBoundaryCalls } from './network-boundary';
 import { buildNftDetailFixture } from './fixtures';
 import { encodeFunctionData, decodeFunctionResult } from 'viem';
@@ -98,6 +98,12 @@ async function connectWallet(page: import('@playwright/test').Page): Promise<voi
   await page.getByText(/Kaufpfad Test Wallet/i).click();
 }
 
+async function readSentTransactions(page: import('@playwright/test').Page): Promise<SentTransaction[]> {
+  return page.evaluate(
+    () => (window as unknown as { __kaufpfadWallet: TestWalletControls }).__kaufpfadWallet.sentTransactions,
+  );
+}
+
 test('V2: Anfragen an fremde Hosts scheitern mit einer Meldung, die den Host nennt', async ({ page }) => {
   await page.goto(detailUrl);
 
@@ -159,3 +165,36 @@ test('V7: Abgelehnte Signatur zeigt einen Fehler, zweiter Versuch ist ohne Neula
   await expect(page.getByRole('dialog', { name: 'Purchase Successful!' })).toBeVisible({ timeout: 30_000 });
   expect((await readOwner()).toLowerCase()).toBe(BUYER_ADDRESS.toLowerCase());
 });
+
+const WRONG_CHAINS = [
+  { name: 'Mainnet (Platzhalter-Adresse)', chainIdHex: '0x1' },
+  { name: 'Polygon (kein Marktplatz-Eintrag)', chainIdHex: '0x89' },
+  { name: 'BNB Chain (nicht in der wagmi-Config)', chainIdHex: '0x38' },
+];
+
+for (const { name, chainIdHex } of WRONG_CHAINS) {
+  test(`V9: Wallet auf ${name} -> keine Transaktion, Modal zeigt einen Fehler`, async ({ page }) => {
+    await page.goto(detailUrl);
+    await connectWallet(page);
+    await expect(page.getByText('0x95Aa...fbEC')).toBeVisible();
+
+    await page.evaluate((nextChainIdHex) => {
+      (window as unknown as { __kaufpfadWallet: TestWalletControls }).__kaufpfadWallet.setChainId(nextChainIdHex);
+    }, chainIdHex);
+
+    await page.getByRole('button', { name: 'Buy Now' }).click();
+    await page.getByRole('button', { name: 'Confirm Purchase' }).click();
+
+    // Wartet, bis die App sich entschieden hat: senden oder Fehler zeigen.
+    const errorHeading = page.getByRole('heading', { name: 'Transaction Failed' });
+    await expect
+      .poll(async () => (await readSentTransactions(page)).length > 0 || (await errorHeading.isVisible()), {
+        timeout: 30_000,
+      })
+      .toBe(true);
+
+    expect(await readSentTransactions(page)).toEqual([]);
+    await expect(errorHeading).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Purchase Failed' })).toContainText('switch your wallet to Sepolia');
+  });
+}

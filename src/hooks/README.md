@@ -89,7 +89,7 @@ import { useMarketplacePurchase } from "@/hooks";
 import { devLog } from "@/utils";
 
 const { purchaseListing, isLoading, isConfirming } =
-  useMarketplacePurchase(marketplaceAddress);
+  useMarketplacePurchase();
 
 await purchaseListing({
   listingId: "123",
