@@ -4,6 +4,10 @@ on:
   push:
     branches: ["main"]
   pull_request:
+  # Manueller Lauf auf einem beliebigen Branch („Use workflow from"), z. B. für
+  # einen Dependabot-Branch mit den Actions-Secrets. Der Branch muss diese
+  # Workflow-Datei schon enthalten. Läuft auch `check` mit.
+  workflow_dispatch:
 
 # Least privilege für den GITHUB_TOKEN: Die Kette liest nur den Code
 # (checkout) und lädt ein Artefakt hoch, das braucht keine Schreibrechte am
@@ -74,3 +78,92 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: npm run build
+
+  # Kaufpfad-E2E (Vertrag 2, `state/tasks/e2e-kaufpfad-2-fehlerpfade-ci.md`):
+  # kauft ein Listing auf einem lokalen anvil-Fork von Sepolia über die echte
+  # Oberfläche. Eigener Job ohne `needs`, damit er parallel zu `check` läuft.
+  # Kein Required Check, solange das Ruleset nicht umgestellt ist (K-E2).
+  e2e-kaufpfad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      # Der Fork braucht einen archivfähigen Sepolia-RPC (der öffentliche
+      # Standard liefert den Zustand am gepinnten Block nicht). Fehlt das
+      # Secret (Fork-PR; Dependabot-PR ohne Dependabot-Secret), meldet sich der
+      # Job sichtbar als übersprungen: Warnung plus Job-Summary, nicht rot und
+      # ohne Rückfall auf den öffentlichen RPC. Das Secret selbst steht nur im
+      # Testschritt, nicht im ganzen Job (npm ci führt fremde Skripte aus).
+      - name: Check fork RPC secret
+        id: fork_rpc
+        env:
+          HAS_FORK_RPC: ${{ secrets.E2E_FORK_RPC_URL != '' }}
+        run: |
+          if [ "$HAS_FORK_RPC" = "true" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=e2e-kaufpfad übersprungen::Secret E2E_FORK_RPC_URL ist für diesen Lauf nicht verfügbar."
+            {
+              echo "### e2e-kaufpfad übersprungen"
+              echo
+              echo "Das Secret \`E2E_FORK_RPC_URL\` ist für diesen Lauf nicht verfügbar (Fork-PR oder Dependabot-PR ohne Dependabot-Secret)."
+              echo "Die Kaufpfad-Suite ist **nicht** gelaufen. Manuell nachholen: Actions → CI → Run workflow → diesen Branch wählen."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Checkout
+        if: steps.fork_rpc.outputs.available == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        if: steps.fork_rpc.outputs.available == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.fork_rpc.outputs.available == 'true'
+        run: npm ci
+
+      # Gepinnt auf die lokal geprüfte Version (state/tooling.md). Der eigene
+      # RPC-Cache der Action ist aus, damit nur der Schritt unten ihn verwaltet.
+      - name: Install Foundry (anvil)
+        if: steps.fork_rpc.outputs.available == 'true'
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.1
+          cache: false
+
+      # Fork-Block ist fest (tests/e2e/kaufpfad/fork-config.ts), der Zustand
+      # daran ändert sich nie: Schlüssel = Chain + Block. Neuer Block = neuer
+      # Schlüssel.
+      - name: Cache anvil fork state
+        if: steps.fork_rpc.outputs.available == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.foundry/cache/rpc/sepolia/12289367
+          key: anvil-rpc-sepolia-12289367
+
+      - name: Install Playwright Chromium
+        if: steps.fork_rpc.outputs.available == 'true'
+        run: npx playwright install --with-deps chromium
+
+      # `next dev` mit angehobener Heap-Grenze wie beim Build.
+      - name: Purchase path E2E (anvil fork)
+        if: steps.fork_rpc.outputs.available == 'true'
+        env:
+          E2E_FORK_RPC_URL: ${{ secrets.E2E_FORK_RPC_URL }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: npm run test:e2e:kaufpfad
+
+      # Report, Screenshots und Videos liegen bewusst außerhalb des Repos
+      # (os.tmpdir(), siehe tests/e2e/kaufpfad/playwright.config.ts).
+      - name: Upload Playwright report
+        if: failure() && steps.fork_rpc.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-kaufpfad-report
+          path: /tmp/kaufpfad-playwright
+          if-no-files-found: warn

@@ -315,3 +315,37 @@ lesende API-Route).
 **Was ausdrücklich nicht getan wurde.** Kein `npm audit fix`, kein Bump
 von `next`, `wagmi`, `viem`; der Schwellwert `critical` bleibt. Die
 Zurückstellung des Sammelbumps gilt unverändert.
+
+## Nachtrag, 16.12.2026 — `wagmi`, `viem`, RainbowKit nur mit grünem Kaufpfad-E2E
+
+**Regel.** Ein Pull Request, der `wagmi`, `viem` oder
+`@rainbow-me/rainbowkit` bewegt (auch transitiv über das Lockfile), wird nur
+gemergt, wenn der Job `e2e-kaufpfad` auf diesem PR grün ist. Bei
+Dependabot-PRs gilt ein grüner manueller Lauf auf dem Branch (Actions → CI →
+„Run workflow"), verlinkt im PR. Übersprungen zählt nicht als grün.
+
+**Warum.** `[Fakt]` Die Unit-Tests mocken `wagmi` vollständig
+(z. B. `src/hooks/marketplace/marketplace-write-guard.test.ts`). Ob Wallet,
+Chain-Prüfung und Kauf mit einer neuen Version noch zusammenspielen, zeigt nur
+die Suite unter `tests/e2e/kaufpfad/`. `[Fakt]` Genau diese Stelle hat sich
+schon als fehleranfällig gezeigt: Ohne `chainId` hat viem die Chain der Wallet
+nicht geprüft (PR #65, #66).
+
+**Grenzen der Suite.** Ein grüner Lauf belegt nur, was sie prüft:
+- Die Content Security Policy der App ist im Testbrowser aufgehoben
+  (`bypassCSP`), weil sie anvil über `http` sperren würde. Ob die CSP in
+  Produktion eine Anfrage blockiert, prüft die Suite nicht.
+- Der Login per Signatur (Nutzer-Session) wird nicht geprüft; die
+  Nutzer-APIs sind durch Fixtures ersetzt.
+- Nur „Buy Now" für ein ERC-721-Listing in ETH. Kein Warenkorb, kein Swap,
+  keine ERC20-Währung, kein ERC-1155, keine mobile Ansicht.
+- Alle Server-APIs (`/api/**`) und die fremden Hosts in `ALLOWED_FOREIGN_HOSTS`
+  (Kurs-API, RPC für Mainnet und Polygon) sind durch feste Antworten ersetzt.
+  Die Suite prüft die Oberfläche und die Kette, nicht den Server.
+- Der Fork steht auf einem festen Block. Was nach diesem Block auf Sepolia
+  geändert wurde (z. B. ein Diamond Cut), sieht die Suite erst nach einem
+  bewussten Wechsel des Blocks in `tests/e2e/kaufpfad/fork-config.ts`.
+
+**Was ausdrücklich nicht getan wurde.** `e2e-kaufpfad` ist kein Required
+Check; das Ruleset für `main` bleibt unverändert, bis über K-E2 entschieden
+ist. Kein Bump von `wagmi`, `viem` oder RainbowKit.

@@ -73,6 +73,9 @@ export default defineConfig({
       wait: { stdout: new RegExp(READY_MARKER) },
       timeout: 60_000,
       reuseExistingServer: false,
+      // Ohne diese Angabe beendet Playwright den Prozess mit SIGKILL, und anvil
+      // schreibt seinen Fork-Cache nicht mehr (siehe `anvil-fixture.ts`).
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
     },
     {
       name: 'web',

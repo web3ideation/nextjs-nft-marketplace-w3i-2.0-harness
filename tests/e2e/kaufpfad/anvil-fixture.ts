@@ -28,7 +28,7 @@ import {
   ZERO_ADDRESS,
   type FixtureState,
 } from './fork-config';
-import { rpcCall, waitForAnvil } from './anvil-rpc';
+import { rpcCall, sendImpersonated, waitForAnvil } from './anvil-rpc';
 
 const SET_APPROVAL_FOR_ALL_ABI = [
   {
@@ -66,32 +66,6 @@ const CREATE_LISTING_ABI = [
   },
 ] as const;
 
-interface TransactionReceipt {
-  status: string;
-  logs: Array<{ address: string; topics: string[] }>;
-}
-
-async function sendImpersonated(from: string, to: string, data: string): Promise<string> {
-  const hash = await rpcCall<string>(ANVIL_RPC_URL, 'eth_sendTransaction', [
-    { from, to, data },
-  ]);
-  const receipt = await waitForReceipt(hash);
-  if (receipt.status !== '0x1') {
-    throw new Error(`Transaction ${hash} reverted: ${JSON.stringify(receipt)}`);
-  }
-  return hash;
-}
-
-async function waitForReceipt(hash: string, timeoutMs = 15_000): Promise<TransactionReceipt> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const receipt = await rpcCall<TransactionReceipt | null>(ANVIL_RPC_URL, 'eth_getTransactionReceipt', [hash]);
-    if (receipt) return receipt;
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  throw new Error(`No receipt for ${hash} within ${timeoutMs}ms`);
-}
-
 function startAnvil(): ChildProcess {
   const args = [
     '--fork-url', UPSTREAM_RPC_URL,
@@ -113,6 +87,7 @@ async function buildFixture(): Promise<FixtureState> {
   await rpcCall(ANVIL_RPC_URL, 'anvil_impersonateAccount', [SELLER_ADDRESS]);
 
   await sendImpersonated(
+    ANVIL_RPC_URL,
     SELLER_ADDRESS,
     COLLECTION_ADDRESS,
     encodeFunctionData({
@@ -122,34 +97,29 @@ async function buildFixture(): Promise<FixtureState> {
     }),
   );
 
-  const createListingHash = await rpcCall<string>(ANVIL_RPC_URL, 'eth_sendTransaction', [
-    {
-      from: SELLER_ADDRESS,
-      to: DIAMOND_ADDRESS,
-      data: encodeFunctionData({
-        abi: CREATE_LISTING_ABI,
-        functionName: 'createListing',
-        args: [
-          COLLECTION_ADDRESS,
-          BigInt(TOKEN_ID),
-          ZERO_ADDRESS,
-          BigInt(LISTING_PRICE_WEI),
-          ZERO_ADDRESS,
-          ZERO_ADDRESS,
-          BigInt(0),
-          BigInt(0),
-          BigInt(0),
-          false,
-          false,
-          [],
-        ],
-      }),
-    },
-  ]);
-  const receipt = await waitForReceipt(createListingHash);
-  if (receipt.status !== '0x1') {
-    throw new Error(`createListing reverted: ${JSON.stringify(receipt)}`);
-  }
+  const receipt = await sendImpersonated(
+    ANVIL_RPC_URL,
+    SELLER_ADDRESS,
+    DIAMOND_ADDRESS,
+    encodeFunctionData({
+      abi: CREATE_LISTING_ABI,
+      functionName: 'createListing',
+      args: [
+        COLLECTION_ADDRESS,
+        BigInt(TOKEN_ID),
+        ZERO_ADDRESS,
+        BigInt(LISTING_PRICE_WEI),
+        ZERO_ADDRESS,
+        ZERO_ADDRESS,
+        BigInt(0),
+        BigInt(0),
+        BigInt(0),
+        false,
+        false,
+        [],
+      ],
+    }),
+  );
 
   // ListingCreated(uint128 indexed listingId, address indexed tokenAddress, uint256 indexed tokenId, ...)
   const listingCreatedLog = receipt.logs.find(
@@ -179,12 +149,16 @@ async function buildFixture(): Promise<FixtureState> {
 async function main(): Promise<void> {
   const anvil = startAnvil();
 
+  // anvil schreibt seinen Fork-Cache (~/.foundry/cache/rpc/<chain>/<block>)
+  // erst beim Beenden. Deshalb auf das Ende von anvil warten statt sofort zu
+  // gehen; die CI hält diesen Cache zwischen Läufen (actions/cache).
   let exiting = false;
   const shutdown = () => {
     if (exiting) return;
     exiting = true;
-    anvil.kill();
-    process.exit(0);
+    anvil.once('exit', () => process.exit(0));
+    anvil.kill('SIGTERM');
+    setTimeout(() => process.exit(0), 5_000).unref();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

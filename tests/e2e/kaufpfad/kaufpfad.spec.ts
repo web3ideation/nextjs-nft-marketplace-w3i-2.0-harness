@@ -1,8 +1,9 @@
 /**
- * Kaufpfad E2E (Vertrag 1, `state/tasks/e2e-kaufpfad-1-pruefstand.md`).
+ * Kaufpfad E2E (Vertrag 1, `state/tasks/e2e-kaufpfad-1-pruefstand.md`;
+ * Vertrag 2, `state/tasks/e2e-kaufpfad-2-fehlerpfade-ci.md`).
  * V1 und V4 sind Eigenschaften des Laufs selbst (Fork-Fixture, dreimal
  * hintereinander grün) und stehen im Kurzbericht, nicht als eigener Test
- * hier. V2, V5, V6, V7, V9 unten.
+ * hier. V2 (streng über `afterEach`), V5 bis V9 unten.
  */
 
 import { test, expect } from '@playwright/test';
@@ -12,12 +13,13 @@ import {
   BUYER_ADDRESS,
   CHAIN_ID_HEX,
   COLLECTION_ADDRESS,
+  DIAMOND_ADDRESS,
   FIXTURE_STATE_PATH,
   SELLER_ADDRESS,
   TOKEN_ID,
   type FixtureState,
 } from './fork-config';
-import { rpcCall } from './anvil-rpc';
+import { rpcCall, sendImpersonated } from './anvil-rpc';
 import { buildTestWalletInitScript, type SentTransaction, type TestWalletControls } from './test-provider';
 import { installNetworkBoundary, type NetworkBoundaryCalls } from './network-boundary';
 import { buildNftDetailFixture } from './fixtures';
@@ -30,6 +32,16 @@ const OWNER_OF_ABI = [
     stateMutability: 'view',
     inputs: [{ name: 'tokenId', type: 'uint256' }],
     outputs: [{ name: '', type: 'address' }],
+  },
+] as const;
+
+ const CANCEL_LISTING_ABI = [
+  {
+    type: 'function',
+    name: 'cancelListing',
+    stateMutability: 'nonpayable',
+    inputs: [{ name: 'listingId', type: 'uint128' }],
+    outputs: [],
   },
 ] as const;
 
@@ -48,6 +60,21 @@ async function readOwner(): Promise<string> {
   const data = encodeFunctionData({ abi: OWNER_OF_ABI, functionName: 'ownerOf', args: [BigInt(TOKEN_ID)] });
   const result = await rpcCall<`0x${string}`>(ANVIL_RPC_URL, 'eth_call', [{ to: COLLECTION_ADDRESS, data }, 'latest']);
   return decodeFunctionResult({ abi: OWNER_OF_ABI, functionName: 'ownerOf', data: result });
+}
+
+/** Storniert das Fixture-Listing als Verkäufer, direkt auf anvil (nicht über die App). */
+async function cancelListingAsSeller(listingId: string): Promise<void> {
+  await rpcCall(ANVIL_RPC_URL, 'anvil_impersonateAccount', [SELLER_ADDRESS]);
+  try {
+    await sendImpersonated(
+      ANVIL_RPC_URL,
+      SELLER_ADDRESS,
+      DIAMOND_ADDRESS,
+      encodeFunctionData({ abi: CANCEL_LISTING_ABI, functionName: 'cancelListing', args: [BigInt(listingId)] }),
+    );
+  } finally {
+    await rpcCall(ANVIL_RPC_URL, 'anvil_stopImpersonatingAccount', [SELLER_ADDRESS]);
+  }
 }
 
 async function readBalance(address: string): Promise<bigint> {
@@ -91,6 +118,13 @@ test.afterEach(async () => {
     [...networkCalls.unexpectedApiPaths],
     `Unerwartete /api/**-Aufrufe ohne geprüfte Fixture: ${[...networkCalls.unexpectedApiPaths].join(', ')}`,
   ).toEqual([]);
+
+  // V2 streng: Jeder geblockte fremde Host ist ein Befund. Erlaubte Hosts mit
+  // Begründung stehen in ALLOWED_FOREIGN_HOSTS (network-boundary.ts).
+  expect(
+    [...networkCalls.blockedHosts],
+    `Anfragen an fremde Hosts außerhalb von ALLOWED_FOREIGN_HOSTS: ${[...networkCalls.blockedHosts].join(', ')}`,
+  ).toEqual([]);
 });
 
 async function connectWallet(page: import('@playwright/test').Page): Promise<void> {
@@ -114,6 +148,10 @@ test('V2: Anfragen an fremde Hosts scheitern mit einer Meldung, die den Host nen
 
   expect(result.status).toBe(403);
   expect(result.body).toContain('example.com');
+  // Die Sperre merkt sich den Host: In jedem anderen Test ließe er `afterEach`
+  // scheitern. Hier ist die Anfrage gewollt, deshalb danach entfernt.
+  expect([...networkCalls.blockedHosts]).toEqual(['example.com']);
+  networkCalls.blockedHosts.delete('example.com');
 });
 
 test('V5: Connect Wallet verbindet die Testwallet, Adresse erscheint in der Navigation', async ({ page }) => {
@@ -198,3 +236,25 @@ for (const { name, chainIdHex } of WRONG_CHAINS) {
     await expect(page.getByRole('dialog', { name: 'Purchase Failed' })).toContainText('switch your wallet to Sepolia');
   });
 }
+
+test('V8: Listing nach dem Laden storniert -> kein Erfolg, Fehler im Modal, NFT bleibt beim Verkäufer', async ({ page }) => {
+  await page.goto(detailUrl);
+  await connectWallet(page);
+  await expect(page.getByRole('button', { name: 'Buy Now' })).toBeVisible();
+
+  // Die Seite zeigt das Listing noch als aktiv, on-chain ist es weg.
+  await cancelListingAsSeller(fixtureState.listingId);
+
+  await page.getByRole('button', { name: 'Buy Now' }).click();
+  await page.getByRole('button', { name: 'Confirm Purchase' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Transaction Failed' })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('dialog', { name: 'Purchase Successful!' })).toHaveCount(0);
+  expect((await readOwner()).toLowerCase()).toBe(SELLER_ADDRESS.toLowerCase());
+
+  // Für den Bericht, nicht als Erwartung (Spec V8): wurde gesendet und
+  // revertet, oder hat die App vorher abgebrochen?
+  const sent = await readSentTransactions(page);
+  const errorText = await page.getByRole('dialog', { name: 'Purchase Failed' }).innerText();
+  console.log(`V8: ${sent.length} Transaktion(en) an die Wallet gegeben; Meldung: ${errorText.replace(/\s+/g, ' ')}`);
+});
