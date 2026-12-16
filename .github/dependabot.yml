@@ -1,0 +1,26 @@
+# Dependabot-Konfiguration: nur Sicherheits-Updates, keine Versions-Updates.
+#
+# `open-pull-requests-limit: 0` schaltet die Versions-Update-PRs für npm ab;
+# die Einstellungen hier gelten dann nur für Sicherheits-Updates
+# (GitHub-Doku „Customizing pull requests for Dependabot security updates").
+# Sicherheits-PRs haben ein eigenes, festes Limit und laufen weiter.
+#
+# `ignore` (gilt auch für Sicherheits-Updates): keine Major-Sprünge bei
+# wagmi und RainbowKit. wagmi 3 ist bewusst zurückgestellt, RainbowKit 2
+# verlangt wagmi 2. Begründung und Revisionsbedingungen:
+# docs/adr/0002-abhaengigkeiten-zurueckgestellt.md, Nachtrag 16.12.2026
+# „wagmi 3 zurückgestellt (K-E3)". Die Alerts dazu bleiben im Security-Tab.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "wagmi"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@wagmi/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@rainbow-me/rainbowkit"
+        update-types: ["version-update:semver-major"]

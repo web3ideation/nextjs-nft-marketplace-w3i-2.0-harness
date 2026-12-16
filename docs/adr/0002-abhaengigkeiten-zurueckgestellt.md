@@ -349,3 +349,63 @@ nicht geprüft (PR #65, #66).
 **Was ausdrücklich nicht getan wurde.** `e2e-kaufpfad` ist kein Required
 Check; das Ruleset für `main` bleibt unverändert, bis über K-E2 entschieden
 ist. Kein Bump von `wagmi`, `viem` oder RainbowKit.
+
+## Nachtrag, 16.12.2026 — wagmi 3 zurückgestellt (K-E3)
+
+**Entscheidung.** Niklas, 16.12.2026: Das Projekt bleibt bei `wagmi` 2 und
+RainbowKit 2. Kein Wechsel auf `wagmi` 3, kein Wechsel zu Reown AppKit.
+
+**Begründung.**
+- `[Fakt]` npm am 16.12.2026: `@rainbow-me/rainbowkit` steht auf 2.2.11 mit
+  Peer `wagmi ^2.9.0`. `wagmi` 3 (aktuell 3.7.12) lässt sich mit RainbowKit
+  nicht installieren, ohne die Peer-Abhängigkeit zu brechen.
+- `[Fakt]` 78 Dateien unter `src/` importieren aus `wagmi`, 4 aus RainbowKit.
+  Teuer ist die Hook-Migration auf `wagmi` 3, nicht der Tausch des Modals.
+- `[Fakt]` Dependabot-Alerts am 16.12.2026: 24 high, 26 medium, 0 critical.
+  Der CI-Audit (`--audit-level=critical`) ist grün. Es gibt keinen
+  Sicherheitsgrund, der den Wechsel jetzt erzwingt. PR #44 ist geschlossen.
+- `[Schlussfolgerung]` Der Wechsel trägt nichts zur Fertigstellung bei und
+  kostet eine Migration quer durch die App.
+
+**Verworfene Optionen.**
+- `wagmi` 3 mit Reown AppKit: neuer Anbieter mit eigener Projekt-ID und
+  Bindung. `[Fakt]` `@reown/appkit-adapter-wagmi` 2.0.0 (Peer
+  `wagmi >=3.0.0`) war am Tag der Entscheidung einen Tag alt.
+- Eigene Connect-UI auf `wagmi` 3: Wallet-Auswahl, WalletConnect, Fehler- und
+  Mobil-Zustände selbst bauen. Viel Code ohne Mehrwert für die Fertigstellung.
+
+**Revisionsbedingungen.** Eine reicht, um neu zu entscheiden:
+1. RainbowKit veröffentlicht eine Version mit `wagmi` 3 als Peer.
+2. Im `wagmi`-2-/`viem`-2-Baum wird eine kritische Sicherheitslücke gemeldet.
+3. `wagmi` 2 bekommt keine Sicherheits-Updates mehr.
+4. Stichtag 31.03.2027: dann ohnehin neu entscheiden. Vorschlag für diesen
+   Fall: eigene schlanke Connect-UI auf `wagmi` 3.
+
+Für jeden Wechsel gilt weiter der Nachtrag oben: Merge nur mit grünem
+`e2e-kaufpfad`.
+
+**Dependabot.** `.github/dependabot.yml` (neu) ignoriert Major-Updates von
+`wagmi`, `@wagmi/*` und `@rainbow-me/rainbowkit`, damit keine PRs entstehen,
+die nie gemergt werden können. `open-pull-requests-limit: 0` schaltet die
+Versions-Updates ab; die Datei wirkt damit nur auf Sicherheits-Updates, wie
+bisher ohne Datei. Belegt in der GitHub-Doku (16.12.2026 nachgelesen):
+- `[Fakt]` „Customizing pull requests for Dependabot security updates": Mit
+  `open-pull-requests-limit: 0` gelten die Einstellungen nur für
+  Sicherheits-Updates, Versions-Updates sind aus.
+- `[Fakt]` „Dependabot options reference", Abschnitt `ignore`: als gültig für
+  Version- **und** Sicherheits-Updates markiert. Die Einschränkung
+  „nur Versions-Updates" steht dort nur bei `update-types` unter `allow`,
+  nicht unter `ignore`.
+- `[Fakt]` Dieselbe Referenz, `open-pull-requests-limit`:
+  Sicherheits-PRs haben ein eigenes, festes Limit von 10 offenen PRs, das
+  sich über diese Option nicht ändern lässt.
+
+**Folge.** Die Ignore-Regel unterdrückt auch Sicherheits-PRs, die eine dieser
+Majors bräuchten. Die Alerts dazu bleiben im Security-Tab sichtbar; ein
+kritischer Alert ist Revisionsbedingung 2. `[Annahme]` Ob Dependabot einen
+Sicherheits-PR für ein anderes Paket mit zurückhält, wenn er nur zusammen
+mit einem `wagmi`-Major lösbar wäre (wie PR #44: `ws`, `viem`, `wagmi`), ist
+nicht geprüft; die Alerts bleiben in jedem Fall sichtbar.
+
+**Was ausdrücklich nicht getan wurde.** Kein Bump von `wagmi`, `viem` oder
+RainbowKit, kein App-Code, keine weiteren Dependabot-Einstellungen.
