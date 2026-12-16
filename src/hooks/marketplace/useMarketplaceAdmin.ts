@@ -9,11 +9,12 @@
 "use client";
 
 import { useState, useEffect } from 'react';
-import { useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
+import { useChainId, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
 import { useNotifications } from '@/contexts/notifications';
 import { IDEATION_MARKET_FACET_ABI } from '@/config/abis/ideation-market-facet';
 import { COLLECTION_WHITELIST_FACET_ABI } from '@/config/abis/collection-whitelist-facet';
 import { BUYER_WHITELIST_FACET_ABI } from '@/config/abis/buyer-whitelist-facet';
+import { requireMarketplaceAddress } from '@/config/networks';
 import { devLog } from '@/utils';
 
 export function useMarketplaceAdmin(marketplaceAddress: string) {
@@ -22,6 +23,7 @@ export function useMarketplaceAdmin(marketplaceAddress: string) {
   const [currentOperation, setCurrentOperation] = useState<string | null>(null);
   const [loadingNotifId, setLoadingNotifId] = useState<string | null>(null);
   const notifications = useNotifications();
+  const chainId = useChainId();
 
   // Write contract hooks
   const { writeContract, data: txHash } = useWriteContract();
@@ -75,7 +77,8 @@ export function useMarketplaceAdmin(marketplaceAddress: string) {
       setError(null);
 
       await writeContract({
-        address: marketplaceAddress as `0x${string}`,
+        address: requireMarketplaceAddress(chainId),
+        chainId,
         abi: IDEATION_MARKET_FACET_ABI,
         functionName: 'setInnovationFee',
         args: [newFeeInBasisPoints],
@@ -115,7 +118,8 @@ export function useMarketplaceAdmin(marketplaceAddress: string) {
       setError(null);
 
       await writeContract({
-        address: marketplaceAddress as `0x${string}`,
+        address: requireMarketplaceAddress(chainId),
+        chainId,
         abi: COLLECTION_WHITELIST_FACET_ABI,
         functionName: 'addWhitelistedCollection',
         args: [collectionAddress as `0x${string}`],
@@ -155,7 +159,8 @@ export function useMarketplaceAdmin(marketplaceAddress: string) {
       setError(null);
 
       await writeContract({
-        address: marketplaceAddress as `0x${string}`,
+        address: requireMarketplaceAddress(chainId),
+        chainId,
         abi: COLLECTION_WHITELIST_FACET_ABI,
         functionName: 'removeWhitelistedCollection',
         args: [collectionAddress as `0x${string}`],
@@ -196,7 +201,8 @@ export function useMarketplaceAdmin(marketplaceAddress: string) {
       setError(null);
 
       await writeContract({
-        address: marketplaceAddress as `0x${string}`,
+        address: requireMarketplaceAddress(chainId),
+        chainId,
         abi: COLLECTION_WHITELIST_FACET_ABI,
         functionName: 'batchAddWhitelistedCollections',
         args: [collectionAddresses as `0x${string}`[]],
@@ -237,7 +243,8 @@ export function useMarketplaceAdmin(marketplaceAddress: string) {
       setError(null);
 
       await writeContract({
-        address: marketplaceAddress as `0x${string}`,
+        address: requireMarketplaceAddress(chainId),
+        chainId,
         abi: COLLECTION_WHITELIST_FACET_ABI,
         functionName: 'batchRemoveWhitelistedCollections',
         args: [collectionAddresses as `0x${string}`[]],
@@ -277,7 +284,8 @@ export function useMarketplaceAdmin(marketplaceAddress: string) {
       setError(null);
 
       await writeContract({
-        address: marketplaceAddress as `0x${string}`,
+        address: requireMarketplaceAddress(chainId),
+        chainId,
         abi: IDEATION_MARKET_FACET_ABI,
         functionName: 'cleanListing',
         args: [BigInt(listingId)],
@@ -319,7 +327,8 @@ export function useMarketplaceAdmin(marketplaceAddress: string) {
       setError(null);
 
       await writeContract({
-        address: marketplaceAddress as `0x${string}`,
+        address: requireMarketplaceAddress(chainId),
+        chainId,
         abi: BUYER_WHITELIST_FACET_ABI,
         functionName: 'addBuyerWhitelistAddresses',
         args: [BigInt(listingId), buyerAddresses as `0x${string}`[]],
@@ -360,7 +369,8 @@ export function useMarketplaceAdmin(marketplaceAddress: string) {
       setError(null);
 
       await writeContract({
-        address: marketplaceAddress as `0x${string}`,
+        address: requireMarketplaceAddress(chainId),
+        chainId,
         abi: BUYER_WHITELIST_FACET_ABI,
         functionName: 'removeBuyerWhitelistAddresses',
         args: [BigInt(listingId), buyerAddresses as `0x${string}`[]],

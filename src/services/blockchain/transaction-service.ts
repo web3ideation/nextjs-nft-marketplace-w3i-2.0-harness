@@ -43,9 +43,10 @@ import { useMarketplacePurchase } from '@/hooks/marketplace/useMarketplacePurcha
 import { useMarketplaceListing } from '@/hooks/marketplace/useMarketplaceListing';
 import { useMarketplaceContracts } from '@/hooks/marketplace/useMarketplaceContracts';
 import { useNotifications } from '@/contexts/notifications';
-import { formatEther } from 'viem';
+import { BaseError, ChainMismatchError, formatEther } from 'viem';
 import { usePublicClient } from 'wagmi';
 import { devLog } from '@/utils';
+import { MARKETPLACE_UNAVAILABLE_MESSAGE, MarketplaceUnavailableError } from '@/config/networks';
 import { parseIdeationMarketError } from '@/services/blockchain/marketplace-error-parser';
 import {
     invalidateAfterPurchase,
@@ -137,6 +138,11 @@ export interface CreateListingParams {
 
 // ===== ERROR PARSER =====
 
+/** viem refused to send because the wallet is on another chain than the app expects. */
+function isChainMismatch(error: unknown): boolean {
+    return error instanceof BaseError && error.walk((cause) => cause instanceof ChainMismatchError) !== null;
+}
+
 /**
  * Parse blockchain errors into user-friendly messages
  */
@@ -144,6 +150,11 @@ function parseTransactionError(error: any): string {
     if (!error) return 'Unknown error occurred';
 
     const message = error.message || error.toString();
+
+    // Wrong network: before the generic 'network' match below, which would hide the reason.
+    if (error instanceof MarketplaceUnavailableError || isChainMismatch(error)) {
+        return MARKETPLACE_UNAVAILABLE_MESSAGE;
+    }
 
     const ideationMarketErrorMessage = parseIdeationMarketError(error);
     if (ideationMarketErrorMessage) {
@@ -191,7 +202,7 @@ function parseTransactionError(error: any): string {
 
 export function useTransactionService() {
     const { marketplaceAddress } = useMarketplaceContracts();
-    const purchaseHook = useMarketplacePurchase(marketplaceAddress);
+    const purchaseHook = useMarketplacePurchase();
     const listingHook = useMarketplaceListing(marketplaceAddress);
     const notifications = useNotifications();
     const publicClient = usePublicClient();

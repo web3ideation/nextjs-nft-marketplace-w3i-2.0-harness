@@ -9,6 +9,7 @@ import { useWriteContract, useWaitForTransactionReceipt, usePublicClient, useAcc
 import { parseUnits, getAddress, erc721Abi, erc1155Abi } from 'viem';
 import { IDEATION_MARKET_FACET_ABI } from '@/config/abis/ideation-market-facet';
 import { GETTER_FACET_ABI } from '@/config/abis/getter-facet';
+import { requireMarketplaceAddress } from '@/config/networks';
 import { getTokenDecimalsByAddress, ZERO_ADDRESS } from '@/config/tokens';
 import { devLog } from '@/utils';
 import { detectIdeationMarketError, getIdeationMarketErrorMessage } from '@/services/blockchain/marketplace-error-parser';
@@ -97,6 +98,9 @@ export function useMarketplaceListing(marketplaceAddress: string) {
     allowedBuyers = []
   }: CreateListingParams) => {
     try {
+      // First: also keeps the approval below from being granted to a wrong operator.
+      const targetAddress = requireMarketplaceAddress(chainId);
+
       const isErc1155 = tokenStandard === 'ERC1155';
       const priceDecimals = resolveCurrencyDecimals(currency);
       const priceInUnits = parseUnits(price, priceDecimals);
@@ -257,9 +261,10 @@ export function useMarketplaceListing(marketplaceAddress: string) {
           // Send approval transaction
           const approvalTx = await writeContractAsync({
             address: checksummedTokenAddress as `0x${string}`,
+            chainId,
             abi: isErc1155 ? erc1155Abi : erc721Abi,
             functionName: 'setApprovalForAll',
-            args: [marketplaceAddress as `0x${string}`, true]
+            args: [targetAddress, true]
           });
 
           devLog.info('⏳ Waiting for approval confirmation...');
@@ -391,7 +396,8 @@ export function useMarketplaceListing(marketplaceAddress: string) {
       devLog.info('? Setting gas limit to 800,000 to avoid estimation issues');
 
       const contractConfig = {
-        address: marketplaceAddress as `0x${string}`,
+        address: targetAddress,
+        chainId,
         abi: IDEATION_MARKET_FACET_ABI,
         functionName: 'createListing' as const,
         args,
@@ -476,12 +482,14 @@ export function useMarketplaceListing(marketplaceAddress: string) {
   }: UpdateListingParams) => {
     try {
       setIsLoading(true);
+      const targetAddress = requireMarketplaceAddress(chainId);
       const effectiveCurrency = newCurrency || ZERO_ADDRESS;
       const priceDecimals = resolveCurrencyDecimals(effectiveCurrency);
       const priceValue = newPrice ? parseUnits(newPrice, priceDecimals) : BigInt(0);
 
       await writeContractAsync({
-        address: marketplaceAddress as `0x${string}`,
+        address: targetAddress,
+        chainId,
         abi: IDEATION_MARKET_FACET_ABI,
         functionName: 'updateListing',
         args: [
@@ -509,9 +517,11 @@ export function useMarketplaceListing(marketplaceAddress: string) {
   const cancelListing = async (listingId: string) => {
     try {
       setIsLoading(true);
+      const targetAddress = requireMarketplaceAddress(chainId);
 
       await writeContractAsync({
-        address: marketplaceAddress as `0x${string}`,
+        address: targetAddress,
+        chainId,
         abi: IDEATION_MARKET_FACET_ABI,
         functionName: 'cancelListing',
         args: [BigInt(listingId)],

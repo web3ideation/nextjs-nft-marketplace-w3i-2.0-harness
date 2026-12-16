@@ -11,6 +11,11 @@
  * kann der Test vor dem Senden `window.__kaufpfadWallet.rejectNextSend = true`
  * setzen, dann antwortet der Provider mit Fehlercode 4001 statt zu senden.
  *
+ * Für V9 stellt `window.__kaufpfadWallet.setChainId('0x1')` die gemeldete
+ * Chain um (mit `chainChanged`). Das ändert nur die Meldung: gesendet wird
+ * weiterhin ausschließlich an anvil. Jeder `eth_sendTransaction`-Aufruf steht
+ * mit Chain, Ziel und Wert in `window.__kaufpfadWallet.sentTransactions`.
+ *
  * **Warum ein Template-String und keine TS-Funktion:** Playwright kompiliert
  * `.ts`-Testdateien über esbuild mit aktivem `keepNames`. Jede Funktion mit
  * einem (auch nur inferierten) Namen — `class`, Deklaration, einer
@@ -29,6 +34,19 @@ export interface TestWalletConfig {
   buyerAddress: string;
   chainIdHex: string;
   anvilRpcUrl: string;
+}
+
+export interface SentTransaction {
+  chainId: string;
+  to: string | undefined;
+  value: string | undefined;
+}
+
+/** Steuerfläche der Testwallet, in der Seite unter `window.__kaufpfadWallet`. */
+export interface TestWalletControls {
+  rejectNextSend: boolean;
+  sentTransactions: SentTransaction[];
+  setChainId: (chainIdHex: string) => void;
 }
 
 export function buildTestWalletInitScript(config: TestWalletConfig): string {
@@ -55,6 +73,13 @@ export function buildTestWalletInitScript(config: TestWalletConfig): string {
 
   var provider = {
     rejectNextSend: false,
+    sentTransactions: [],
+    setChainId: function (nextChainIdHex) {
+      chainIdHex = nextChainIdHex;
+      (listeners.chainChanged || []).slice().forEach(function (listener) {
+        listener(nextChainIdHex);
+      });
+    },
     on: function (event, listener) {
       if (!listeners[event]) listeners[event] = [];
       listeners[event].push(listener);
@@ -85,6 +110,11 @@ export function buildTestWalletInitScript(config: TestWalletConfig): string {
         return Promise.resolve(chainIdHex);
       }
       if (method === 'eth_sendTransaction') {
+        provider.sentTransactions.push({
+          chainId: chainIdHex,
+          to: params[0].to,
+          value: params[0].value,
+        });
         if (provider.rejectNextSend) {
           provider.rejectNextSend = false;
           return Promise.reject({ code: 4001, message: 'User rejected the request.' });
