@@ -84,7 +84,11 @@ jobs:
   # Oberfläche. Eigener Job ohne `needs`, damit er parallel zu `check` läuft.
   # Kein Required Check, solange das Ruleset nicht umgestellt ist (K-E2).
   e2e-kaufpfad:
-    runs-on: ubuntu-latest
+    # Fest auf 24.04 statt ubuntu-latest: Seit ubuntu-latest auf 26.04 zeigt,
+    # bricht `playwright install` mit „Playwright does not support chromium on
+    # ubuntu26.04-x64" ab (PR #67, 16.12.2026). Zurück auf ubuntu-latest, sobald
+    # die Playwright-Version aus package.json 26.04 unterstützt.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
 
     steps:
