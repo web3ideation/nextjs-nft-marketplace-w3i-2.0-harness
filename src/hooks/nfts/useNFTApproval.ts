@@ -33,8 +33,9 @@
 
 import { useEffect } from 'react';
 import { devLog } from '@/utils';
-import { useAccount, useReadContract, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
+import { useAccount, useChainId, useReadContract, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
 import { erc721Abi, erc1155Abi } from 'viem';
+import { requireMarketplaceAddress } from '@/config/networks';
 
 export interface UseNFTApprovalParams {
     /** NFT contract address to approve */
@@ -85,6 +86,7 @@ export function useNFTApproval({
     enabled = true
 }: UseNFTApprovalParams): UseNFTApprovalReturn {
     const { address: userAddress } = useAccount();
+    const chainId = useChainId();
     const isErc1155 = tokenStandard === 'ERC1155';
 
     // Check approval for specific token
@@ -110,7 +112,7 @@ export function useNFTApproval({
     });
 
     // Write contract hooks for approval
-    const { writeContract, data: txHash, isPending } = useWriteContract();
+    const { writeContractAsync, data: txHash, isPending } = useWriteContract();
     const { isLoading: isConfirming, isSuccess } = useWaitForTransactionReceipt({
         hash: txHash
     });
@@ -128,21 +130,26 @@ export function useNFTApproval({
         }
 
         try {
+            // The operator is the marketplace of the wallet's chain, never a placeholder.
+            const operator = requireMarketplaceAddress(chainId);
+
             if (isErc1155) {
-                await writeContract({
+                await writeContractAsync({
                     address: nftContractAddress,
+                    chainId,
                     abi: erc1155Abi,
                     functionName: 'setApprovalForAll',
-                    args: [marketplaceAddress, true]
+                    args: [operator, true]
                 });
                 return;
             }
 
-            await writeContract({
+            await writeContractAsync({
                 address: nftContractAddress,
+                chainId,
                 abi: erc721Abi,
                 functionName: 'approve',
-                args: [marketplaceAddress, BigInt(tokenId)]
+                args: [operator, BigInt(tokenId)]
             });
         } catch (err: any) {
             devLog.error('❌ Single approval failed:', err);
@@ -159,11 +166,12 @@ export function useNFTApproval({
         }
 
         try {
-            await writeContract({
+            await writeContractAsync({
                 address: nftContractAddress,
+                chainId,
                 abi: isErc1155 ? erc1155Abi : erc721Abi,
                 functionName: 'setApprovalForAll',
-                args: [marketplaceAddress, true]
+                args: [requireMarketplaceAddress(chainId), true]
             });
         } catch (err: any) {
             devLog.error('❌ ApproveAll failed:', err);

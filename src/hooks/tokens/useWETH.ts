@@ -16,6 +16,7 @@ import { useAccount, useReadContract, useWriteContract, useWaitForTransactionRec
 import { parseEther, formatEther } from 'viem';
 import { WETH_ABI } from '@/config/abis/weth';
 import { getWETHAddress } from '@/config/tokens';
+import { requireMarketplaceAddress, requireTargetAddress } from '@/config/networks';
 
 interface UseWETHParams {
     marketplaceAddress?: `0x${string}`;
@@ -53,19 +54,19 @@ export function useWETH({ marketplaceAddress }: UseWETHParams = {}) {
 
     // Write contracts
     const {
-        writeContract: wrapETH,
+        writeContractAsync: wrapETH,
         data: wrapHash,
         isPending: isWrapping
     } = useWriteContract();
 
     const {
-        writeContract: unwrapWETH,
+        writeContractAsync: unwrapWETH,
         data: unwrapHash,
         isPending: isUnwrapping
     } = useWriteContract();
 
     const {
-        writeContract: approveWETH,
+        writeContractAsync: approveWETH,
         data: approveHash,
         isPending: isApproving
     } = useWriteContract();
@@ -85,19 +86,17 @@ export function useWETH({ marketplaceAddress }: UseWETHParams = {}) {
 
     /**
      * Wrap ETH to WETH
+     * @throws NetworkUnavailableError if the wallet's chain has no WETH
      */
     const wrap = async (amount: string) => {
-        if (!wethAddress) {
-            setError('WETH not available on this network');
-            return;
-        }
-
         try {
             setError(null);
+            const address = requireTargetAddress(chainId, wethAddress, 'WETH');
             const amountWei = parseEther(amount);
 
             await wrapETH({
-                address: wethAddress,
+                address,
+                chainId,
                 abi: WETH_ABI,
                 functionName: 'deposit',
                 value: amountWei
@@ -110,19 +109,17 @@ export function useWETH({ marketplaceAddress }: UseWETHParams = {}) {
 
     /**
      * Unwrap WETH to ETH
+     * @throws NetworkUnavailableError if the wallet's chain has no WETH
      */
     const unwrap = async (amount: string) => {
-        if (!wethAddress) {
-            setError('WETH not available on this network');
-            return;
-        }
-
         try {
             setError(null);
+            const address = requireTargetAddress(chainId, wethAddress, 'WETH');
             const amountWei = parseEther(amount);
 
             await unwrapWETH({
-                address: wethAddress,
+                address,
+                chainId,
                 abi: WETH_ABI,
                 functionName: 'withdraw',
                 args: [amountWei]
@@ -134,24 +131,23 @@ export function useWETH({ marketplaceAddress }: UseWETHParams = {}) {
     };
 
     /**
-     * Approve WETH for marketplace
+     * Approve WETH for the marketplace of the wallet's chain
+     * @throws NetworkUnavailableError / MarketplaceUnavailableError on a chain without WETH or marketplace
      */
     const approve = async (amount?: string) => {
-        if (!wethAddress || !marketplaceAddress) {
-            setError('WETH or marketplace not available');
-            return;
-        }
-
         try {
             setError(null);
+            const address = requireTargetAddress(chainId, wethAddress, 'WETH');
+            const spender = requireMarketplaceAddress(chainId);
             // Default: approve max uint256 for unlimited approval
             const amountWei = amount ? parseEther(amount) : BigInt('0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff');
 
             await approveWETH({
-                address: wethAddress,
+                address,
+                chainId,
                 abi: WETH_ABI,
                 functionName: 'approve',
-                args: [marketplaceAddress, amountWei]
+                args: [spender, amountWei]
             });
         } catch (err: any) {
             setError(err.message || 'Failed to approve WETH');
